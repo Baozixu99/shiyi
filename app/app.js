@@ -42,7 +42,8 @@ const ICONS = {
   eye: '<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
-  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>'
+  flame: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+  grid: '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>'
 };
 function ic(name, cls) {
   return '<svg class="ic' + (cls ? ' ' + cls : '') + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
@@ -132,6 +133,16 @@ window.addEventListener('hashchange', () => {
 const ACTIONS = {
   nav(el) { go(el.dataset.nav); },
   addOpen() { focusHero(); },
+  /* 移动端「更多」弹层：开→遮罩+面板；关→复用 closeOverlay（联动关面板） */
+  mbMore() {
+    const sh = $('#mbSheet');
+    if (!sh) return;
+    if (sh.classList.contains('open')) { closeOverlay(); return; }
+    S.lastFocus = document.activeElement;
+    sh.classList.add('open');
+    $('#overlay').classList.add('open');
+  },
+  mbGo(el) { closeOverlay(); go(el.dataset.nav); },
   overlayClose(el, id, e) {
     /* 工单15：来自关闭按钮 → 一定关闭；来自背景遮罩 → 只有点到遮罩本身才关闭 */
     if (el && el.id === 'overlay' && e && e.target !== el) return;
@@ -287,6 +298,7 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------------- 布局骨架（所有视图共用） ---------------- */
+let mbSheetCache = '';   // 移动端「更多」弹层 HTML，shell() 生成、render() 注入 mbSheetRoot
 function shell(title, body) {
   const due = DB.dueCards().length;
   const pending = DB.pendingCaptures().length;
@@ -312,6 +324,38 @@ function shell(title, body) {
       '<button class="btn sm" data-act="goReview">开始复习 ' + ic('chevr') + '</button></div>'
     : '';
 
+  /* 移动端底栏（≤820px 显示）：主页 / 收件箱 / [丢入] / 复习 / 更多，
+     待确认、卡片库、工具箱、记忆宫殿、对比实验收进「更多」弹层 */
+  const mbInMore = ['confirm', 'library', 'palace', 'lab', 'toolbox'].indexOf(S.route) >= 0;
+  const mbTab = (route, icon, label, badge) =>
+    '<a href="#/' + route + '" class="mb-tab' + (S.route === route ? ' active' : '') + '"' +
+    (S.route === route ? ' aria-current="page"' : '') + '>' +
+    (badge || '') + ic(icon) + '<span>' + label + '</span></a>';
+  const mbRow = (route, icon, label, extra) =>
+    '<button class="mb-row" data-act="mbGo" data-nav="' + route + '">' + ic(icon) +
+    '<span>' + label + '</span>' + (extra || '') + ic('chevr', 'chev') + '</button>';
+  const mbBar =
+    '<nav class="mb-bar" aria-label="移动端导航">' +
+      mbTab('home', 'home', '主页') +
+      mbTab('inbox', 'inbox', '收件箱') +
+      '<button class="mb-fab" data-act="addOpen" aria-label="丢入内容">' + ic('plus') + '</button>' +
+      mbTab('review', 'calcheck', '复习', due ? '<b class="nav-badge due">' + due + '</b>' : '') +
+      '<button class="mb-tab mb-more' + (mbInMore ? ' active' : '') + '" data-act="mbMore" aria-haspopup="dialog">' +
+        (pending ? '<b class="nav-badge">' + pending + '</b>' : '') + ic('grid') + '<span>更多</span>' +
+      '</button>' +
+    '</nav>';
+  /* 「更多」弹层挂在 #app 外的独立根节点（mbSheetRoot，render 时注入），
+     否则受 #app 层叠上下文限制会被遮罩盖住 */
+  mbSheetCache =
+    '<div class="mb-sheet" id="mbSheet" role="dialog" aria-label="更多入口">' +
+      '<div class="mb-sheet-head">更多入口<button class="icon-btn" data-act="mbMore" aria-label="关闭">' + ic('x') + '</button></div>' +
+      mbRow('confirm', 'flag', '待确认', pending ? '<b class="nav-badge">' + pending + '</b>' : '') +
+      mbRow('library', 'layers', '卡片库') +
+      mbRow('toolbox', 'book', '工具箱') +
+      mbRow('palace', 'landmark', '记忆宫殿', '<i class="nav-p1">P1</i>') +
+      mbRow('lab', 'eye', '对比实验', '<i class="nav-p1">LAB</i>') +
+    '</div>';
+
   return (
     '<aside class="sidebar">' +
       '<div class="logo"><span class="logo-mark">' + ic('spark') + '</span><div><b>拾忆</b><i>收藏 ≠ 掌握</i></div></div>' +
@@ -323,7 +367,8 @@ function shell(title, body) {
       '<header class="topbar"><h1>' + title + '</h1><button class="icon-btn" onclick="toast(\'原型演示：提醒将发送浏览器通知\')">' + ic('bell') + (due ? '<i class="dot"></i>' : '') + '</button></header>' +
       banner +
       '<div class="view">' + body + '</div>' +
-    '</main>'
+    '</main>' +
+    mbBar
   );
 }
 
@@ -1263,20 +1308,13 @@ function closeOverlay() {
   const ov = $('#overlay');
   ov.classList.remove('open');
   ov.innerHTML = '';
+  const sh = $('#mbSheet');          // 移动端「更多」面板联动关闭
+  if (sh) sh.classList.remove('open');
   S.deleteArmed = false;
   if (S.lastFocus && document.contains(S.lastFocus)) {     // 关闭后焦点回到触发入口
     try { S.lastFocus.focus(); } catch (e) {}
   }
   S.lastFocus = null;
-}
-
-/* 移动端底部 Tab：把当前页对应的 Tab 滚动到可见区域中间 */
-function centerActiveNav() {
-  if (window.innerWidth > 820) return;
-  const nav = document.querySelector('.nav');
-  const a = document.querySelector('.nav-item.active');
-  if (!nav || !a) return;
-  nav.scrollLeft = Math.max(0, a.offsetLeft - (nav.clientWidth - a.offsetWidth) / 2);
 }
 
 /* ---------------- 渲染入口 ---------------- */
@@ -1294,6 +1332,8 @@ function render() {
     toolbox: renderToolbox
   }[S.route];
   app.innerHTML = v();
+  const mbRoot = $('#mbSheetRoot');
+  if (mbRoot) { mbRoot.innerHTML = mbSheetCache; mbRoot.classList.toggle('has', !!mbSheetCache); }
   if (sameRoute) app.classList.add('silent');
   if (S.submitting) {          // 分析进行中：重建后的提交按钮保持忙碌态（工单04 + 分析动画）
     const b = app.querySelector('[data-act="heroSubmit"]');
@@ -1307,7 +1347,6 @@ function render() {
   /* hero 打字机引导：仅主页且输入为空时循环 */
   if (S.route === 'home') setTimeout(startHeroTyper, 500);
   else stopHeroTyper();
-  centerActiveNav();
 }
 
 /* 分析步进的局部刷新：只更新对应卡片上的步骤条，不重建整个视图 */
