@@ -1359,8 +1359,9 @@ function tbStopTick() {
   if (S.tb.tickTimer) { clearInterval(S.tb.tickTimer); S.tb.tickTimer = null; }
 }
 
-const TB_INTRO = '<p class="v-reason">丢进来的内容要「读懂」，这里的问题要「问透」。选择一个方法，填空或对话，产出可存为知识卡片进入复习。</p>' +
-  '<p class="hint-line tb-src">方法整理自 <a href="https://mp.weixin.qq.com/s/NAdhdFrUq9-BKelqzqpwBQ" target="_blank" rel="noopener">数字生命卡兹克的公开分享</a> · 横纵分析与事实核查为离线适配版（不联网）· 每小时 40 次</p>';
+const TB_INTRO = '<p class="v-reason">丢进来的内容要「读懂」，这里的问题要「问透」。选择一个方法，填空或对话，产出可存为知识卡片进入复习。</p>';
+/* 来源与离线说明只在工具箱首页展示（用户要求：工具详情页不再重复，避免负面影响） */
+const TB_SRC_LINE = '<p class="hint-line tb-src">方法整理自 <a href="https://mp.weixin.qq.com/s/NAdhdFrUq9-BKelqzqpwBQ" target="_blank" rel="noopener">数字生命卡兹克的公开分享</a> · 横纵分析与事实核查为离线适配版（不联网）· 每小时 40 次</p>';
 
 /* 12 个工具的前端元数据（key 与服务端模板占位符一致） */
 const TB_TOOLS = [
@@ -1479,7 +1480,7 @@ function renderToolbox() {
   ).join('');
   return shell('工具箱',
     '<div class="toolbox"><div class="tb-intro reveal">' +
-      '<h2>' + ic('book') + '12 个把问题问透的方法</h2>' + TB_INTRO +
+      '<h2>' + ic('book') + '12 个把问题问透的方法</h2>' + TB_INTRO + TB_SRC_LINE +
     '</div><div class="tb-grid">' + cards + '</div></div>');
 }
 
