@@ -291,19 +291,19 @@ function shell(title, body) {
   const due = DB.dueCards().length;
   const pending = DB.pendingCaptures().length;
   const nav = [
-    ['home', 'home', '主页', ''],
-    ['inbox', 'inbox', '收件箱', ''],
-    ['confirm', 'flag', '待确认', pending ? '<b class="nav-badge">' + pending + '</b>' : ''],
-    ['library', 'layers', '卡片库', ''],
-    ['review', 'calcheck', '今日复习', due ? '<b class="nav-badge due">' + due + '</b>' : ''],
-    ['palace', 'landmark', '记忆宫殿', '<i class="nav-p1">P1</i>'],
-    ['lab', 'eye', '对比实验', '<i class="nav-p1">LAB</i>'],
-    ['toolbox', 'book', '工具箱', '']
+    ['home', 'home', '主页', '', '主页'],
+    ['inbox', 'inbox', '收件箱', '', '收件箱'],
+    ['confirm', 'flag', '待确认', pending ? '<b class="nav-badge">' + pending + '</b>' : '', '待确认'],
+    ['library', 'layers', '卡片库', '', '卡片库'],
+    ['review', 'calcheck', '今日复习', due ? '<b class="nav-badge due">' + due + '</b>' : '', '复习'],
+    ['palace', 'landmark', '记忆宫殿', '<i class="nav-p1">P1</i>', '宫殿'],
+    ['lab', 'eye', '对比实验', '<i class="nav-p1">LAB</i>', '实验'],
+    ['toolbox', 'book', '工具箱', '', '工具']
   ].map(n =>
     /* 工单16：导航用真实锚点，Tab 可达、Enter 切页、aria-current 标识当前页 */
     '<a href="#/' + n[0] + '" class="nav-item' + (S.route === n[0] ? ' active' : '') + '"' +
     (S.route === n[0] ? ' aria-current="page"' : '') + '>' +
-    ic(n[1]) + '<span>' + n[2] + '</span>' + n[3] + '</a>'
+    ic(n[1]) + '<span class="lbl-full">' + n[2] + '</span><span class="lbl-short">' + n[4] + '</span>' + n[3] + '</a>'
   ).join('');
 
   const banner = (due && S.route !== 'review' && S.route !== 'home')
@@ -1270,6 +1270,15 @@ function closeOverlay() {
   S.lastFocus = null;
 }
 
+/* 移动端底部 Tab：把当前页对应的 Tab 滚动到可见区域中间 */
+function centerActiveNav() {
+  if (window.innerWidth > 820) return;
+  const nav = document.querySelector('.nav');
+  const a = document.querySelector('.nav-item.active');
+  if (!nav || !a) return;
+  nav.scrollLeft = Math.max(0, a.offsetLeft - (nav.clientWidth - a.offsetWidth) / 2);
+}
+
 /* ---------------- 渲染入口 ---------------- */
 let lastRoute = null;
 function render() {
@@ -1298,6 +1307,7 @@ function render() {
   /* hero 打字机引导：仅主页且输入为空时循环 */
   if (S.route === 'home') setTimeout(startHeroTyper, 500);
   else stopHeroTyper();
+  centerActiveNav();
 }
 
 /* 分析步进的局部刷新：只更新对应卡片上的步骤条，不重建整个视图 */
