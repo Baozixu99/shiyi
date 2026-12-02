@@ -286,7 +286,7 @@ document.addEventListener('keydown', e => {
   }
 });
 
-/* ---------------- 布局骨架（所有视图共用） ---------------- */
+/* ---------------- 布局骨架（所有视图共用：顶部 HUD 导航同步 + 中栏主视觉区） ---------------- */
 function shell(title, body) {
   const due = DB.dueCards().length;
   const pending = DB.pendingCaptures().length;
@@ -305,6 +305,14 @@ function shell(title, body) {
     ic(n[1]) + '<span>' + n[2] + '</span>' + n[3] + '</a>'
   ).join('');
 
+  /* 同步更新顶部 HUD 导航栏、连续学习天数及提醒红点 */
+  const hudNav = document.getElementById('hudNav');
+  if (hudNav) hudNav.innerHTML = nav;
+  const bellDot = document.getElementById('hudBellDot');
+  if (bellDot) bellDot.style.display = due ? 'block' : 'none';
+  const streakNum = document.querySelector('#hudStreak b');
+  if (streakNum) streakNum.setAttribute('data-countup', String(DB.profile.streakDays));
+
   const banner = (due && S.route !== 'review' && S.route !== 'home')
     ? '<div class="banner reveal">' + ic('bell') +
       '<span>今日有 <b>' + due + '</b> 张卡片到期，连续学习 <b>' + DB.profile.streakDays + '</b> 天</span>' +
@@ -312,17 +320,12 @@ function shell(title, body) {
     : '';
 
   return (
-    '<aside class="sidebar">' +
-      '<div class="logo"><span class="logo-mark">' + ic('spark') + '</span><div><b>拾忆</b><i>收藏 ≠ 掌握</i></div></div>' +
-      '<div class="nav">' + nav + '</div>' +
-      '<button class="btn primary block" data-act="addOpen">' + ic('plus') + '丢入内容</button>' +
-      '<div class="sidebar-foot">' + ic('flame') + '连续学习 ' + DB.profile.streakDays + ' 天</div>' +
-    '</aside>' +
-    '<main class="main">' +
-      '<header class="topbar"><h1>' + title + '</h1><button class="icon-btn" onclick="toast(\'原型演示：提醒将发送浏览器通知\')">' + ic('bell') + (due ? '<i class="dot"></i>' : '') + '</button></header>' +
-      banner +
-      '<div class="view">' + body + '</div>' +
-    '</main>'
+    '<header class="view-topbar">' +
+      '<h1>' + title + '</h1>' +
+      '<span class="view-subtag">ROUTE // ' + esc(S.route.toUpperCase()) + '</span>' +
+    '</header>' +
+    banner +
+    '<div class="view">' + body + '</div>'
   );
 }
 
@@ -432,23 +435,38 @@ function greeting() {
 function renderHome() {
   const due = DB.dueCards().length;
   const pending = DB.pendingCaptures().length;
+  const totalCards = DB.cards.length;
+  const avgRetention = totalCards
+    ? Math.min(99, Math.round((DB.cards.reduce((s, c) => s + Math.min(c.stage || 0, 6), 0) / (totalCards * 6)) * 100))
+    : 0;
   const recent = DB.captures.filter(c => c.status !== 'dropped').slice(0, 3);
   const body =
+    '<section class="holo-core-banner">' +
+      '<div class="holo-core-copy">' +
+        '<div class="holo-kicker"><i></i><span>NEURAL MEMORY TERMINAL // 核心指挥台</span></div>' +
+        '<h2>收藏 ≠ 掌握 · 认知提取中枢</h2>' +
+        '<p>实时接入 DeepSeek 价值判定与 V4 段落定位引擎，自动过滤低营养噪音并按艾宾浩斯曲线调度巩固。</p>' +
+      '</div>' +
+      '<div class="holo-metrics">' +
+        '<div class="holo-ring-box"><b class="mono-num" data-countup="' + avgRetention + '">' + avgRetention + '</b><span>掌握率 %</span></div>' +
+        '<div class="holo-ring-box magenta"><b class="mono-num" data-countup="' + totalCards + '">' + totalCards + '</b><span>知识卡</span></div>' +
+      '</div>' +
+    '</section>' +
     heroHTML() +
     '<div class="ov-row reveal">' +
       '<div class="ov-card">' +
-        '<span class="ov-num">' + due + '</span>' +
+        '<span class="ov-num" data-countup="' + due + '">' + due + '</span>' +
         '<div class="ov-main"><b>今日待复习</b><span>' + (due ? '按遗忘曲线，今天有 ' + due + ' 张卡片到期' : '今日无到期 · 全部完成') + '</span></div>' +
         (due ? '<button class="btn sm" data-act="goReview">' + ic('calcheck') + '开始复习</button>'
              : '<button class="btn sm ghost" data-act="nav" data-nav="library">去卡片库</button>') +
       '</div>' +
       '<div class="ov-card">' +
-        '<span class="ov-num' + (pending ? ' warn' : '') + '">' + pending + '</span>' +
+        '<span class="ov-num' + (pending ? ' warn' : '') + '" data-countup="' + pending + '">' + pending + '</span>' +
         '<div class="ov-main"><b>待确认</b><span>' + (pending ? 'AI 判定无阅读价值，等你裁决' : '没有需要裁决的内容') + '</span></div>' +
         (pending ? '<button class="btn sm ghost" data-act="nav" data-nav="confirm">去处理</button>' : '') +
       '</div>' +
     '</div>' +
-    (recent.length ? '<div class="home-sec reveal"><h3>最近收藏</h3><button class="link-btn" data-act="nav" data-nav="inbox">查看收件箱 ' + ic('chevr') + '</button></div>' +
+    (recent.length ? '<div class="home-sec reveal"><h3>最近收藏态势</h3><button class="link-btn" data-act="nav" data-nav="inbox">查看收件箱 ' + ic('chevr') + '</button></div>' +
       '<div class="home-recent">' + recent.map(captureCard).join('') + '</div>' : '');
   return shell(greeting(), body);
 }
@@ -1274,7 +1292,7 @@ function render() {
     review: renderReview, palace: renderPalace, lab: renderLab, report: renderReport
   }[S.route];
   app.innerHTML = v();
-  if (sameRoute) app.classList.add('silent');
+  app.classList.toggle('silent', sameRoute);
   if (S.submitting) {          // 分析进行中：重建后的提交按钮保持忙碌态（工单04 + 分析动画）
     const b = app.querySelector('[data-act="heroSubmit"]');
     if (b) { b.disabled = true; b.classList.add('busy'); }
@@ -1284,6 +1302,10 @@ function render() {
     if (ta && draft.v) { ta.value = draft.v; updateHeroHint(); if (draft.focused) ta.focus(); }
   }
   if (S.route === 'library') renderLibGrid();
+  /* 同步刷新左右两栏 ECharts 数据大屏图表、Count-Up 数字与 GSAP 卡片交错入场动效 */
+  if (window.ShiyiDashboard && typeof window.ShiyiDashboard.sync === 'function') {
+    window.ShiyiDashboard.sync(sameRoute);
+  }
   /* hero 打字机引导：仅主页且输入为空时循环 */
   if (S.route === 'home') setTimeout(startHeroTyper, 500);
   else stopHeroTyper();
