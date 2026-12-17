@@ -20,7 +20,25 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_PATH = os.path.join(ROOT, "tools", ".deploy-state.json")
 STAGE = os.path.join(os.environ.get("TEMP", os.path.expanduser("~")), "shiyi-deploy-auto")
-EXE = r"C:\Users\Administrator\.trae-cn\plugins\trae-remote-official\deployment\0.0.52\skills\deployment\bin\win32-x64\trae-deploy.exe"
+
+
+def _find_exe():
+    """插件升级会换版本目录（0.0.52 -> 0.0.58 …），按版本号取最新的 trae-deploy.exe。"""
+    base = r"C:\Users\Administrator\.trae-cn\plugins\trae-remote-official\deployment"
+    cands = []
+    try:
+        for name in os.listdir(base):
+            p = os.path.join(base, name, "skills", "deployment", "bin", "win32-x64", "trae-deploy.exe")
+            if os.path.exists(p):
+                cands.append((name, p))
+    except Exception:
+        pass
+    if not cands:
+        raise RuntimeError("未找到 trae-deploy.exe")
+    return sorted(cands)[-1][1]
+
+
+EXE = _find_exe()
 SITE_ID = "37ljkvjqby7ib89amxv"
 POLL_SECONDS = 20
 
