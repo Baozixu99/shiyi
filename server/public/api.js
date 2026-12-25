@@ -351,8 +351,9 @@ const api = {
       title = firstLine ? (firstLine.length > 40 ? firstLine.slice(0, 40) + '…' : firstLine) : '未命名笔记';
       sourceName = '粘贴文本';
     } else {
-      title = filename ? filename : '上传的文件';
-      sourceName = '上传' + (filename ? ' · ' + filename : '文件');
+      const cleanName = filename ? String(filename).replace(/\.[^.]+$/, '') : '';
+      title = cleanName || filename || '导入的文档';
+      sourceName = '本地文档' + (filename ? ' · ' + filename : '');
     }
     const cap = {
       id: nextId('cap'), type: kind === 'file' ? 'doc' : kind,
@@ -361,7 +362,7 @@ const api = {
       status: 'processing', step: 0, snapshot: false,
       verdict: null, cardId: null,
       goal: String(goal || '').trim().slice(0, 60) || null,   // 特性①：选填「我想知道什么」
-      raw: (kind === 'text' || kind === 'file') ? String(value || '').slice(0, 12000) : null,
+      raw: (kind === 'text' || kind === 'file') ? String(value || '').slice(0, 24000) : null,
       realAI: false, scenario: null
     };
     DB.captures.unshift(cap);
@@ -490,7 +491,8 @@ const api = {
       excerptVerbatim: ex.verbatim,
       sourceName: cap.sourceName, sourceUrl: cap.sourceUrl,
       tags: [sc.contentType], status: 'learning', stage: 0,
-      reviews: 0, due: true, shared: false, cover: cap.cover || null,
+      reviews: 0, due: true, dueAt: startOfTodayMs(), nextLabel: '今日到期',
+      shared: false, cover: cap.cover || null,
       createdAt: '刚刚'
     };
     if (sc.value === 'worth') {
@@ -527,7 +529,8 @@ const api = {
       excerptVerbatim: ex.verbatim,
       sourceName: cap.sourceName, sourceUrl: cap.sourceUrl,
       tags: ['用户保留'], status: 'learning', stage: 0,
-      reviews: 0, due: true, shared: false, cover: cap.cover || null,
+      reviews: 0, due: true, dueAt: startOfTodayMs(), nextLabel: '今日到期',
+      shared: false, cover: cap.cover || null,
       createdAt: '刚刚'
     };
     DB.cards.unshift(card);
@@ -595,7 +598,87 @@ const api = {
       excerptVerbatim: ex.verbatim,
       sourceName: cap.sourceName, sourceUrl: cap.sourceUrl,
       tags: ['深挖 · ' + label], status: 'learning', stage: 0,
-      reviews: 0, due: true, shared: false, cover: cap.cover || null,
+      reviews: 0, due: true, dueAt: startOfTodayMs(), nextLabel: '今日到期',
+      shared: false, cover: cap.cover || null,
+      createdAt: '刚刚'
+    };
+    DB.cards.unshift(card);
+    DB.save();
+    return card;
+  },
+
+  /* 手动新建知识卡片（卡片库直建，直接进入今日复习队列） */
+  async createCard({ title, points, excerpt, tags }) {
+    await delay(120);
+    const cleanPts = Array.isArray(points) ? points.map(s => String(s).trim()).filter(Boolean) : [];
+    const cleanTags = Array.isArray(tags) ? tags.map(s => String(s).trim()).filter(Boolean) : [];
+    const card = {
+      id: nextId('card'),
+      captureId: null,
+      title: String(title || '').trim(),
+      points: cleanPts,
+      excerpt: String(excerpt || '').trim(),
+      excerptVerbatim: null,
+      sourceName: '手动创建',
+      sourceUrl: null,
+      tags: cleanTags.length ? cleanTags : ['个人笔记'],
+      status: 'learning',
+      stage: 0,
+      reviews: 0,
+      due: true,
+      dueAt: startOfTodayMs(),
+      nextLabel: '今日到期',
+      shared: false,
+      cover: null,
+      createdAt: '刚刚'
+    };
+    DB.cards.unshift(card);
+    DB.save();
+    return card;
+  },
+
+  /* 多轮工具箱对话 → AI 提炼为复习知识卡片（符合服务端白名单） */
+  async extractCardFromChat(toolName, msgs) {
+    const transcript = (Array.isArray(msgs) ? msgs : [])
+      .map(m => (m.role === 'user' ? '用户：' : '教练：') + String(m.content || '').trim())
+      .join('\n\n')
+      .slice(0, 20000);
+    if (!transcript.trim()) throw new Error('对话内容为空');
+    const sys = [
+      '你是「拾忆」的对话洞察提炼助手。用户刚刚在「' + toolName + '」中完成了一段深度思考对话。',
+      '请把这段对话中最值得长期记住的核心结论、盲区突破或下一步行动准则提炼成一张复习知识卡片。',
+      '要求：忠于对话已确认的事实与结论，不编造对话中未出现的具体数字。',
+      '只输出一个 JSON 对象，不要输出任何其他文字、解释或代码块标记，字段如下：',
+      '{"title":"卡片标题：一句话总结本次对话最核心的洞见，25 字以内",',
+      '"points":["要点1","要点2","要点3","要点4"],可 3 到 6 条，具体可检验,',
+      '"excerpt":"对话中最值得反复回味的一句核心判断或行动准则，40 字以内"}'
+    ].join('\n');
+    const r = await proxyJSON('/api/llm', {
+      messages: [
+        { role: 'system', content: sys },
+        { role: 'user', content: '工具方法：' + toolName + '\n\n对话记录：\n' + transcript }
+      ]
+    });
+    if (!r || !r.ok) throw new Error((r && r.error) || '提炼失败');
+    const o = parseDeep(r.content);
+    const card = {
+      id: nextId('card'),
+      captureId: null,
+      title: o.title,
+      points: o.points,
+      excerpt: o.excerpt,
+      excerptVerbatim: null,
+      sourceName: '工具箱 · ' + toolName,
+      sourceUrl: null,
+      tags: ['工具箱 · ' + toolName],
+      status: 'learning',
+      stage: 0,
+      reviews: 0,
+      due: true,
+      dueAt: startOfTodayMs(),
+      nextLabel: '今日到期',
+      shared: false,
+      cover: null,
       createdAt: '刚刚'
     };
     DB.cards.unshift(card);
@@ -612,12 +695,51 @@ const api = {
     return card;
   },
 
-  /* POST /api/cards/:id/reextract  — 重新提炼（覆盖 AI 字段，不动复习进度） */
+  /* POST /api/cards/:id/reextract  — 真实 AI 重新提炼（重读快照或精炼现有卡片，保留复习进度） */
   async reextractCard(id) {
     const card = DB.cardById(id);
-    if (!card) return null;
-    await delay(1600);
-    card.points = card.points.slice(0, 3).concat(['（重新提炼）补充：原文第 4 节的边界条件讨论']);
+    if (!card) throw new Error('卡片不存在');
+    const cap = card.captureId ? DB.captureById(card.captureId) : null;
+    const article = cap
+      ? ((Array.isArray(cap.blocks) && cap.blocks.length) ? cap.blocks.map(b => b.text).join('\n') : String(cap.raw || ''))
+      : '';
+    const hasArticle = article.trim().length >= 20;
+    const sys = hasArticle
+      ? [
+          '你是「拾忆」的知识卡片重提炼引擎。请基于给定原文重新提炼一张更清晰、更便于主动回忆测试的知识卡片。',
+          '数字与限定词红线：每个数字都必须能在原文逐字找到，不得改写数量、范围或条件。',
+          '只输出一个 JSON 对象，不要输出其他文字或代码块标记：',
+          '{"title":"一句话核心洞见，25 字以内","points":["要点1","要点2","要点3","要点4"],"excerpt":"原文最关键的一句逐字摘录，40 字以内"}'
+        ].join('\n')
+      : [
+          '你是「拾忆」的知识卡片精炼助手。当前卡片没有留存原始长文，请在不编造任何新事实与新数字的前提下，将现有要点重组得更精炼、更适合间隔复习主动回忆。',
+          '只输出一个 JSON 对象，不要输出其他文字或代码块标记：',
+          '{"title":"一句话核心洞见，25 字以内","points":["要点1","要点2","要点3","要点4"],"excerpt":"最核心的一句总结，40 字以内"}'
+        ].join('\n');
+    const userContent = hasArticle
+      ? '原标题：' + card.title + '\n正文：\n' + article.slice(0, 16000)
+      : '当前卡片标题：' + card.title + '\n当前要点：\n' + card.points.join('\n') + (card.excerpt ? '\n当前摘录：' + card.excerpt : '');
+    const r = await proxyJSON('/api/llm', {
+      messages: [
+        { role: 'system', content: sys },
+        { role: 'user', content: userContent }
+      ]
+    });
+    if (!r || !r.ok) throw new Error((r && r.error) || 'AI 重新提炼失败');
+    const o = parseDeep(r.content);
+    let pts = o.points;
+    if (hasArticle) {
+      const bound = pts.filter(p => numbersBound(p, article));
+      if (bound.length) pts = bound;
+      const ex = verifyExcerpt(article, o.excerpt);
+      card.excerpt = ex.excerpt;
+      card.excerptVerbatim = ex.verbatim;
+      if (numbersBound(o.title, article)) card.title = o.title;
+    } else {
+      card.title = o.title;
+      if (o.excerpt) card.excerpt = o.excerpt;
+    }
+    card.points = pts;
     DB.save();
     return card;
   },
@@ -650,30 +772,44 @@ const api = {
   },
 
   /* POST /api/reviews  { cardId, feedback:'forgot'|'vague'|'good' } → { from, to, nextLabel }
-     规则 R1（唯一权威定义）：忘记→回 D0；模糊→保持；记住→进入下一间隔；D30 记住→已巩固 */
+     规则 R1（唯一权威定义）+ 真实日期流转 dueAt：
+     忘记→回 D0（今日继续到期）；模糊→保持当前档（顺延至明天）；记住→进入下一间隔（按 D1/3/7/14/30 自然日计算 dueAt）；D30 记住→已巩固 */
   async reviewFeedback(cardId, feedback) {
-    await delay(200);
+    await delay(160);
     const card = DB.cardById(cardId);
     if (!card) return null;
     const from = STAGE_SHORT[Math.min(card.stage, 5)];
+    const todayMs = startOfTodayMs();
     card.reviews += 1;
     let nextLabel = '';
     if (feedback === 'forgot') {
-      card.stage = 0; card.due = true;
+      card.stage = 0;
+      card.due = true;
+      card.dueAt = todayMs;
+      card.nextLabel = '今日到期';
       nextLabel = '今天稍后再次出现';
     } else if (feedback === 'vague') {
       card.due = false;
+      card.dueAt = todayMs + DAY_MS;
+      card.nextLabel = '明天到期';
       nextLabel = '间隔保持 ' + from + ' · 顺延到明天';
     } else {
       card.stage += 1;
       if (card.stage >= 6) {
-        card.status = 'mastered'; card.due = false;
+        card.status = 'mastered';
+        card.due = false;
+        card.dueAt = null;
+        card.nextLabel = '已巩固';
         nextLabel = '已完成全部间隔 · 卡片已巩固';
       } else {
+        const waitDays = STAGE_DAYS[card.stage] || 1;
         card.due = false;
-        nextLabel = STAGE_LABELS[card.stage] + ' 后再复习';
+        card.dueAt = todayMs + waitDays * DAY_MS;
+        card.nextLabel = waitDays === 1 ? '明天到期' : waitDays + ' 天后到期';
+        nextLabel = (waitDays === 1 ? '明天' : waitDays + ' 天后') + '再复习';
       }
     }
+    if (typeof DB.recordStudyDay === 'function') DB.recordStudyDay();
     const to = card.stage <= 5 ? STAGE_SHORT[card.stage] : '已巩固';
     DB.save();
     return { from, to, nextLabel, status: card.status };

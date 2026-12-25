@@ -11,6 +11,18 @@
 
 const STAGE_LABELS = ['D0 · 今天', 'D1 · 明天', 'D3', 'D7', 'D14', 'D30'];
 const STAGE_SHORT  = ['D0', 'D1', 'D3', 'D7', 'D14', 'D30'];
+const STAGE_DAYS   = [0, 1, 3, 7, 14, 30];
+const DAY_MS       = 86400000;
+
+function startOfTodayMs() {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+}
+function dateKeyFromOffset(offsetDays) {
+  const d = new Date(startOfTodayMs() + (offsetDays || 0) * DAY_MS);
+  const pad = n => (n < 10 ? '0' + n : '' + n);
+  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+}
 
 function seedDB() {
 return {
@@ -173,7 +185,7 @@ return {
       excerpt: '两次握手的缺陷：服务端无法确认「自己发的包对方收到了」。',
       sourceName: '面试八股文合集', sourceUrl: null,
       tags: ['网络', '后端'], status: 'learning', stage: 4,
-      reviews: 4, due: false, nextLabel: '明天到期', shared: false, cover: null,
+      reviews: 4, due: false, dueAt: startOfTodayMs() + DAY_MS, nextLabel: '明天到期', shared: false, cover: null,
       createdAt: '5 天前'
     },
     {
@@ -233,7 +245,7 @@ return {
       excerpt: '复利的前半段是「看不到的」，这正是它被低估的原因。',
       sourceName: '思维模型集', sourceUrl: null,
       tags: ['思维模型'], status: 'learning', stage: 5,
-      reviews: 5, due: false, nextLabel: '3 天后到期', shared: false, cover: null,
+      reviews: 5, due: false, dueAt: startOfTodayMs() + 3 * DAY_MS, nextLabel: '3 天后到期', shared: false, cover: null,
       createdAt: '2 周前'
     },
     {
@@ -381,8 +393,113 @@ window.addEventListener('storage', function (e) {
   if (reconcile(stored) && typeof render === 'function') { try { render(); } catch (err) {} }
 });
 
-/* 供 app.js 使用的公共查询 */
+/* 供 app.js / api.js 使用的公共查询与真实日期调度 */
+DB.refreshDueSchedule = function () {
+  const todayMs = startOfTodayMs();
+  let mutated = false;
+  (this.cards || []).forEach(c => {
+    if (c.status !== 'learning' || c.stage > 5) return;
+    if (typeof c.dueAt === 'number') {
+      if (todayMs >= c.dueAt || Date.now() >= c.dueAt) {
+        if (!c.due || c.nextLabel !== '今日到期') {
+          c.due = true;
+          c.nextLabel = '今日到期';
+          mutated = true;
+        }
+      } else {
+        const days = Math.max(1, Math.ceil((c.dueAt - todayMs) / DAY_MS));
+        const lbl = days === 1 ? '明天到期' : days + ' 天后到期';
+        if (c.due || c.nextLabel !== lbl) {
+          c.due = false;
+          c.nextLabel = lbl;
+          mutated = true;
+        }
+      }
+    }
+  });
+  return mutated;
+};
+
+/* 记录今日真实复习行为，按自然日维护连续学习天数 */
+DB.recordStudyDay = function () {
+  if (!this.profile) this.profile = { name: '阿拾', streakDays: 1, lastStudyDate: null };
+  const today = dateKeyFromOffset(0);
+  const yesterday = dateKeyFromOffset(-1);
+  if (this.profile.lastStudyDate === today) return;
+  if (!this.profile.lastStudyDate) {
+    /* 首次在种子档案上完成复习：锁定今日并保持已有连续天数不掉档 */
+    this.profile.streakDays = Math.max(1, Number(this.profile.streakDays) || 1);
+  } else if (this.profile.lastStudyDate === yesterday) {
+    this.profile.streakDays = (Number(this.profile.streakDays) || 0) + 1;
+  } else {
+    this.profile.streakDays = 1;
+  }
+  this.profile.lastStudyDate = today;
+};
+
+/* 本地备份导出 / 导入 / 重置初始演示数据 */
+DB.exportJSON = function () {
+  return JSON.stringify({
+    app: 'shiyi',
+    version: SEED_VERSION,
+    exportedAt: new Date().toISOString(),
+    data: {
+      profile: this.profile,
+      captures: this.captures,
+      cards: this.cards,
+      meta: this.meta
+    }
+  }, null, 2);
+};
+
+DB.importJSON = function (rawText) {
+  const parsed = JSON.parse(rawText);
+  const src = (parsed && parsed.data && Array.isArray(parsed.data.captures)) ? parsed.data : parsed;
+  if (!src || !Array.isArray(src.captures) || !Array.isArray(src.cards)) {
+    throw new Error('备份文件格式无效：缺少 captures 或 cards 数组');
+  }
+  this.profile = (src.profile && typeof src.profile === 'object') ? src.profile : { name: '阿拾', streakDays: 1 };
+  this.captures = src.captures;
+  this.cards = src.cards;
+  this.meta = (src.meta && typeof src.meta.idSeq === 'number') ? src.meta : { idSeq: 200, seedVersion: SEED_VERSION };
+  this._snapC = {};
+  this._snapK = {};
+  this.captures.forEach(x => { this._snapC[x.id] = JSON.stringify(x); });
+  this.cards.forEach(x => { this._snapK[x.id] = JSON.stringify(x); });
+  this.refreshDueSchedule();
+  persistDB({ profile: this.profile, captures: this.captures, cards: this.cards, canned: this.canned, meta: this.meta });
+  try { localStorage.removeItem('shiyi-review-v1'); } catch (e) {}
+  return { captures: this.captures.length, cards: this.cards.length };
+};
+
+DB.resetToSeed = function () {
+  const seed = seedDB();
+  this.profile = seed.profile;
+  this.captures = seed.captures;
+  this.cards = seed.cards;
+  this.canned = seed.canned;
+  this.meta = seed.meta;
+  this._snapC = {};
+  this._snapK = {};
+  this.captures.forEach(x => { this._snapC[x.id] = JSON.stringify(x); });
+  this.cards.forEach(x => { this._snapK[x.id] = JSON.stringify(x); });
+  persistDB(seed);
+  try {
+    localStorage.removeItem('shiyi-review-v1');
+    localStorage.removeItem('shiyi-tb-chat-v1');
+  } catch (e) {}
+};
+
+DB.refreshDueSchedule();
+window.addEventListener('focus', function () {
+  if (DB.refreshDueSchedule()) {
+    DB.save();
+    if (typeof render === 'function') { try { render(); } catch (e) {} }
+  }
+});
+
 DB.dueCards = function () {
+  this.refreshDueSchedule();
   return this.cards.filter(c => c.status === 'learning' && c.stage <= 5 && c.due);
 };
 DB.pendingCaptures = function () {
