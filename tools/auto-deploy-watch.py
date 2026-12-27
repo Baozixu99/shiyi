@@ -9,22 +9,26 @@
 用法（由宿主 Shell 后台启动）：
     python tools/auto-deploy-watch.py
 """
+import io
 import json
 import os
-import shutil
+import re
 import subprocess
-import sys
+import tempfile
 import time
-import urllib.request
+import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_PATH = os.path.join(ROOT, "tools", ".deploy-state.json")
-STAGE = os.path.join(os.environ.get("TEMP", os.path.expanduser("~")), "shiyi-deploy-auto")
+EXEC_CONFIG = os.path.join(ROOT, "build", "exec-config.json")
+REPOSITORY = "https://github.com/Baozixu99/shiyi.git"
+SITE_ID = "37ljkvjqby7ib89amxv"
+POLL_SECONDS = 20
 
 
 def _find_exe():
     """插件升级会换版本目录（0.0.52 -> 0.0.58 …），按版本号取最新的 trae-deploy.exe。"""
-    base = r"C:\Users\Administrator\.trae-cn\plugins\trae-remote-official\deployment"
+    base = os.path.expanduser(r"~\.trae-cn\plugins\trae-remote-official\deployment")
     cands = []
     try:
         for name in os.listdir(base):
@@ -35,51 +39,26 @@ def _find_exe():
         pass
     if not cands:
         raise RuntimeError("未找到 trae-deploy.exe")
-    return sorted(cands)[-1][1]
-
-
-EXE = _find_exe()
-SITE_ID = "37ljkvjqby7ib89amxv"
-POLL_SECONDS = 20
+    return max(cands, key=lambda item: tuple(map(int, re.findall(r"\d+", item[0]))))[1]
 
 
 def log(msg):
     print(time.strftime("[%Y-%m-%d %H:%M:%S]") + " " + msg, flush=True)
 
 
-def gh_token():
-    r = subprocess.run(
-        ["git", "credential", "fill"], input="protocol=https\nhost=github.com\n",
-        capture_output=True, text=True, timeout=30,
-    )
-    for line in r.stdout.splitlines():
-        if line.startswith("password="):
-            return line[len("password="):]
-    raise RuntimeError("无法从凭据管理器获取 GitHub token")
+def git(*args):
+    """沿用 Git 自身的凭据、代理与证书配置，不将凭据传入命令行。"""
+    env = dict(os.environ, GIT_TERMINAL_PROMPT="0", GCM_INTERACTIVE="never")
+    return subprocess.run(
+        ["git", "-C", ROOT, *args], env=env, capture_output=True, check=True, timeout=90,
+    ).stdout
 
 
-TOKEN = gh_token()
-api_headers = {
-    "Authorization": "token " + TOKEN,
-    "Accept": "application/vnd.github+json",
-    "User-Agent": "shiyi-auto-deploy",
-}
-
-
-def gh_json(path):
-    """轮询走 curl.exe 显式代理：python urllib 的 WinINET 代理链路出现过
-    持续 SSLEOFError（2026-11-27），curl 直连又会被重置，显式 -x 最稳。"""
-    r = subprocess.run(
-        ["curl.exe", "-sS", "--max-time", "40", "-x", "http://127.0.0.1:7890",
-         "-H", "Authorization: token " + TOKEN,
-         "-H", "Accept: application/vnd.github+json",
-         "-H", "User-Agent: shiyi-auto-deploy",
-         "https://api.github.com" + path],
-        capture_output=True, text=True, timeout=60,
-    )
-    if r.returncode != 0 or not r.stdout.strip():
-        raise RuntimeError("github api unreachable: rc=%s %s" % (r.returncode, (r.stderr or "")[:120]))
-    return json.loads(r.stdout)
+def remote_head():
+    sha = git("ls-remote", "--exit-code", REPOSITORY, "refs/heads/main").split()[0].decode("ascii")
+    if not re.fullmatch(r"[a-f0-9]{40}", sha):
+        raise RuntimeError("main 提交号无效")
+    return sha
 
 
 def load_state():
@@ -95,79 +74,83 @@ def save_state(state):
         json.dump(state, f)
 
 
-def prepare_stage():
-    """同步 app -> server/public，打包 server 到系统临时目录。"""
-    pub = os.path.join(ROOT, "server", "public")
-    app = os.path.join(ROOT, "app")
-    for name in os.listdir(pub):
-        p = os.path.join(pub, name)
-        shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
-    for name in os.listdir(app):
-        shutil.copytree(os.path.join(app, name), os.path.join(pub, name)) \
-            if os.path.isdir(os.path.join(app, name)) \
-            else shutil.copy2(os.path.join(app, name), os.path.join(pub, name))
-    if not os.path.exists(os.path.join(pub, "index.html")):
-        raise RuntimeError("public/index.html 缺失")
-
-    if os.path.exists(STAGE):
-        shutil.rmtree(STAGE)
-    os.makedirs(STAGE)
-    for name in os.listdir(os.path.join(ROOT, "server")):
-        src = os.path.join(ROOT, "server", name)
-        dst = os.path.join(STAGE, name)
-        shutil.copytree(src, dst) if os.path.isdir(src) else shutil.copy2(src, dst)
-    shutil.copy2(os.path.join(ROOT, "build", "exec-config.json"),
-                 os.path.join(STAGE, "exec-config.json"))
+def prepare_stage(sha, stage):
+    """只归档待发布提交，工作树与 server/public 保持不变。"""
+    if not re.fullmatch(r"[a-f0-9]{40}", sha):
+        raise ValueError("无效提交号")
+    git("fetch", "--no-tags", "--no-write-fetch-head", REPOSITORY, sha)
+    archive = git("archive", "--format=zip", sha, "app", "server")
+    with zipfile.ZipFile(io.BytesIO(archive)) as z:
+        for name in z.namelist():
+            if name.startswith("app/") or name == "server/package.json" or re.fullmatch(r"server/[^/]+\.(js|sh)", name):
+                z.extract(name, stage)
+    server_dir = os.path.join(stage, "server")
+    os.rename(os.path.join(stage, "app"), os.path.join(server_dir, "public"))
+    for name in ("index.html", "prompts.js"):
+        if not os.path.isfile(os.path.join(server_dir, "public", name)):
+            raise RuntimeError("public/" + name + " 缺失")
+    return server_dir
 
 
 def deploy(sha):
-    prepare_stage()
-    env = dict(os.environ)
-    env.pop("TRAE_USER_MESSAGE_ID", None)
-    title = "自动发布 " + sha[:8]
-    r = subprocess.run(
-        [EXE, "deployments", "create", "--site-id", SITE_ID, "--title", title,
-         "--type", "function-web", "--source-dir", STAGE,
-         "--execution-config", os.path.join(STAGE, "exec-config.json"),
-         "--app-tags", "289"],
-        capture_output=True, text=True, timeout=600, env=env,
+    if not os.path.isfile(EXEC_CONFIG):
+        raise RuntimeError("原站 build/exec-config.json 缺失，未部署")
+    exe = _find_exe()
+    with tempfile.TemporaryDirectory(prefix="shiyi-deploy-") as folder:
+        return publish(exe, sha, prepare_stage(sha, folder))
+
+
+def cli(exe, *args, timeout=60):
+    # 遵循 Windows 官方 CLI 的启动方式，沿用当前 IDE 认证会话。
+    cmd = subprocess.list2cmdline([exe, *args])
+    if any(char in cmd for char in "&|<>%!\r\n"):
+        raise ValueError("部署参数中存在不支持的字符")
+    return subprocess.run(
+        'cmd.exe /d /s /c "' + cmd + '"', capture_output=True, text=True,
+        encoding="utf-8", errors="replace", timeout=timeout,
     )
-    out = r.stdout + r.stderr
-    dep_id = None
-    resp = None
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("{"):
-            try:
-                resp = json.loads(line)
-            except Exception:
-                pass
+
+
+def publish(exe, sha, stage):
+    check = cli(exe, "sites", "get", "--site-id", SITE_ID)
+    result = json.loads(check.stdout) if check.returncode == 0 else {}
+    if not result.get("ok"):
+        log("无法确认原站，已停止发布。请检查 Trae 会话和站点权限。")
+        return False
+    data = result.get("data") or {}
+    site = data.get("site") or data.get("deploy_target") or data
+    if (str(site.get("deploy_type")) not in ("2", "function-web")
+            or str(site.get("display_status")) not in ("3", "online")):
+        log("原站类型或在线状态未确认，请在 Trae 中检查，未创建新部署。")
+        return False
+    title = "自动发布 " + sha[:8]
+    r = cli(
+        exe, "deployments", "create", "--site-id", SITE_ID, "--title", title,
+        "--type", "function-web", "--source-dir", stage,
+        "--execution-config", EXEC_CONFIG, "--app-tags", "289", timeout=600,
+    )
+    resp = json.loads(r.stdout)
     if resp and resp.get("ok"):
         dep_id = resp["data"]["deployment_id"]
     else:
-        log("create 失败: " + out[-400:])
+        log(f"create 失败 (exit={r.returncode})，请在 Trae 检查部署状态和认证。")
         return False
     log("deploying " + dep_id)
-    w = subprocess.run(
-        [EXE, "deployments", "wait", "--deployment-id", dep_id, "--timeout-seconds", "300"],
-        capture_output=True, text=True, timeout=360, env=env,
+    w = cli(
+        exe, "deployments", "wait", "--deployment-id", dep_id,
+        "--timeout-seconds", "300", timeout=360,
     )
-    wresp = None
-    for line in (w.stdout + w.stderr).splitlines():
-        if line.strip().startswith("{"):
-            try:
-                wresp = json.loads(line.strip())
-            except Exception:
-                pass
+    wresp = json.loads(w.stdout)
     if wresp and wresp.get("ok"):
-        log(f"部署完成 {dep_id} status={wresp['data']['deployment']['status']}")
-        return True
-    log("wait 失败: " + (w.stdout + w.stderr)[-400:])
+        status = wresp["data"]["deployment"]["status"]
+        log(f"部署结束 {dep_id} status={status}")
+        return str(status) in ("9", "succeeded")
+    log(f"wait 失败 (exit={w.returncode})，请通过部署 ID 核实状态。")
     return False
 
 
 def main():
-    head = gh_json("/repos/Baozixu99/shiyi/commits/main")["sha"]
+    head = remote_head()
     state = load_state()
     if state is None:
         save_state({"sha": head, "ok": True})
@@ -176,11 +159,9 @@ def main():
     if state["sha"] == head:
         return
     log(f"检测到新提交 {head[:8]}（上次处理 {state['sha'][:8]}），开始部署")
+    # 网络或 CLI 超时可能发生在受理之后。不要因结果不明自动创建重复部署。
+    save_state({"sha": head, "ok": False})
     ok = deploy(head)
-    if not ok:
-        log("首次部署失败，60s 后重试一次")
-        time.sleep(60)
-        ok = deploy(head)
     save_state({"sha": head, "ok": ok})
     log("结果: " + ("成功" if ok else "失败（已记录，不再重试）"))
 
@@ -190,5 +171,5 @@ if __name__ == "__main__":
         try:
             main()
         except Exception as e:
-            log("异常: " + repr(e))
+            log("守护异常: " + type(e).__name__ + "，请检查 Git、原站配置和部署状态。")
         time.sleep(POLL_SECONDS)

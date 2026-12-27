@@ -68,13 +68,13 @@ const S = {
   heroFile: '', heroFileObj: null,
   reportSplit: null,
   labResult: null, labPrev: null, labPending: false,
-  replenishFor: null, palaceRoom: 'study',
+  replenishFor: null, palaceRoom: null,
   submitting: false, lastFocus: null,
   toastTimer: null, deleteArmed: false, resetArmed: false
 };
 
-const ANALYSIS_STEPS = ['抓取原文', '通读全文', '价值判定', '要点提炼'];
-const APP_VERSION = 'v1.9.1';
+const ANALYSIS_STEPS = ['读取原文', '整理段落', '价值判定', '核对要点'];
+const APP_VERSION = 'v2.0.0';
 const TYPE_ICON = { link: 'link', text: 'type', image: 'image', doc: 'filetext' };
 
 /* ---------------- 工具 ---------------- */
@@ -89,42 +89,9 @@ function toast(msg, ok) {
   S.toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-/* ---------------- Hero 打字机引导（仅空输入时循环，用户打字即停） ---------------- */
-const HERO_HINTS = [
-  '粘贴一篇公众号文章链接，AI 先替你判断值不值得读',
-  '丢进课堂笔记或会议记录，沉淀成记忆卡片',
-  '写上「我想知道什么」，报告首屏直接给你答案',
-  '一次性通知会自动提取时间地点，扫一眼就够'
-];
-let heroTyperTimer = null;
-let heroTyperSeq = 0;
-function stopHeroTyper() { heroTyperSeq += 1; if (heroTyperTimer) { clearTimeout(heroTyperTimer); heroTyperTimer = null; } }
-function startHeroTyper() {
-  stopHeroTyper();
-  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-  const hint = $('#heroHint'); const ta = $('#heroInput');
-  if (!hint || !ta) return;
-  if (ta.value.trim() || S.heroFile || S.replenishFor) return;
-  const seq = heroTyperSeq;
-  let i = 0;
-  const type = () => {
-    if (seq !== heroTyperSeq) return;
-    const phrase = HERO_HINTS[i % HERO_HINTS.length];
-    let pos = 0;
-    hint.innerHTML = ic('spark') + '<span class="typer"></span><span class="typer-caret"></span>';
-    const span = hint.querySelector('.typer');
-    const tick = () => {
-      if (seq !== heroTyperSeq || !span || !document.body.contains(span) || ta.value.trim() || S.heroFile || S.replenishFor) return;
-      if (pos <= phrase.length) { span.textContent = phrase.slice(0, pos); pos += 1; heroTyperTimer = setTimeout(tick, 58); }
-      else heroTyperTimer = setTimeout(() => { i += 1; type(); }, 2600);
-    };
-    tick();
-  };
-  type();
-}
 
 /* ---------------- 路由 ---------------- */
-const ROUTES = ['home', 'inbox', 'confirm', 'library', 'review', 'palace', 'lab', 'report'];
+const ROUTES = ['home', 'insights', 'inbox', 'confirm', 'library', 'review', 'palace', 'lab', 'report'];
 function go(route, id) { location.hash = '#/' + route + (id ? '/' + id : ''); }
 function parseHash() {
   const h = (location.hash || '#/home').replace(/^#\//, '');
@@ -141,9 +108,11 @@ window.addEventListener('hashchange', () => {
   if (S.route === 'toolbox' && S.reportId && typeof tbTryRestoreChatDraft === 'function') {
     tbTryRestoreChatDraft(S.reportId);
   }
-  if (r.route === 'review' && !S.review.finished && !S.review.queue.length) {
-    if (!restoreReviewRound()) initReview(false);   // R2-06：有未完成轮次则续轮
+  if (r.route === 'review' && (!S.review.queue.length || S.review.finished)) {
+    if (!restoreReviewRound()) initReview(false);
   }
+  if ($('#overlay').classList.contains('open')) closeOverlay();
+  window.scrollTo(0,0);
   render();
 });
 
@@ -158,7 +127,7 @@ const ACTIONS = {
     render();
   },
   remindToast() {
-    toast('艾宾浩斯复习提醒已就绪，卡片到期时将通过浏览器通知推送');
+    reminderStatus();
   },
   /* 移动端「更多」弹层：开→遮罩+面板；关→复用 closeOverlay（联动关面板） */
   mbMore() {
@@ -199,7 +168,7 @@ const ACTIONS = {
     }
   },
   restoreCap(el, id) {
-    api.restoreCapture(id).then(() => { toast('已恢复 · 回到收件箱', true); render(); });
+    return api.restoreCapture(id).then(() => { toast('已恢复 · 回到收件箱', true); render(); });
   },
   /* R2-03：为失败/受限的收藏补录正文——提交后附到原收藏，保留来源与报告地址 */
   replenish(el, id) {
@@ -229,8 +198,8 @@ const ACTIONS = {
   heroSubmit() { submitHeroFlow(); },
   viewReport(el, id) { go('report', id); },
   openCard(el, id) { openCardModal(id); },
-  decide(el, id) { decideFlow(id, el.dataset.action, el); },
-  retry(el, id) { retryFlow(id, el); },
+  decide(el, id) { return decideFlow(id, el.dataset.action, el); },
+  retry(el, id) { return retryFlow(id, el); },
   openSnapshot(el, id) {
     const c = DB.captureById(id);
     if (!c || !Array.isArray(c.blocks) || !c.blocks.length) {
@@ -282,12 +251,12 @@ const ACTIONS = {
     else pend.forEach(id => S.batch.add(id));
     render();
   },
-  batchDecide(el) { batchDecideFlow(el.dataset.action); },
-  goReview() { go('review'); },
+  batchDecide(el) { return batchDecideFlow(el.dataset.action); },
+  goReview() { closeOverlay(); if(S.route==='review'&&S.review.finished){initReview(false);render();} else go('review'); },
   inboxFilter(el) { S.inboxFilter = el.dataset.f; render(); },
   libFilter(el) { S.libFilter = el.dataset.f; render(); },
   newCardOpen() { openNewCardModal(); },
-  newCardSave() { saveNewCardFlow(); },
+  newCardSave() { return saveNewCardFlow(); },
   /* 数据备份与管理弹窗 */
   dataModalOpen() { closeOverlay(); openDataModal(); },
   dataExport() { exportBackupFlow(); },
@@ -296,21 +265,21 @@ const ACTIONS = {
   /* 卡片详情弹窗 */
   cardEdit() { renderCardModalBody(true); },
   cardCancelEdit() { renderCardModalBody(false); },
-  cardSave() { saveCardFlow(); },
+  cardSave() { return saveCardFlow(); },
   cardCopyMd() { copyCardFlow(true); },
   cardCopyTxt() { copyCardFlow(false); },
   cardReextract(el, id) { reextractFlow(el); },
   cardArchive(el, id) {
     const c = DB.cardById(id);
     const wasArchived = c.status === 'archived';
-    api.setCardStatus(id, wasArchived ? 'learning' : 'archived').then(() => {
+    return api.setCardStatus(id, wasArchived ? 'learning' : 'archived').then(() => {
       toast(wasArchived ? '已恢复到学习中' : '已归档 · 暂停复习');
       closeOverlay(); render();
     });
   },
   cardDelete(el, id) {
     if (!S.deleteArmed) { S.deleteArmed = true; el.classList.add('armed'); el.textContent = '再次点击确认删除'; return; }
-    api.deleteCard(id).then(() => { S.deleteArmed = false; toast('已删除该卡片'); closeOverlay(); render(); });
+    return api.deleteCard(id).then(() => { S.deleteArmed = false; toast('已删除该卡片'); closeOverlay(); render(); });
   },
   /* 工单07：卡片详情「原文溯源」真实打开对应材料——纯文本/已留存快照打开快照定位，
      链接卡打开原始链接，都没有时明确提示 */
@@ -340,11 +309,20 @@ const ACTIONS = {
   /* 记忆宫殿交互预览：切换房间 */
   palaceRoom(el) { S.palaceRoom = el.dataset.room || 'study'; render(); }
 };
+Object.assign(ACTIONS,STUDY_ACTIONS);
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]');
   if (!el) return;
   const fn = ACTIONS[el.dataset.act];
-  if (fn) fn(el, el.dataset.id, e);
+  if (!Object.hasOwn(ACTIONS, el.dataset.act) || !fn) return;
+  function failed(err) {
+    el.disabled = false;
+    el.classList.remove('busy');
+    if (err.name === 'StorageWriteError' && !$('#overlay').classList.contains('open')) render();
+    toast(err.message || '操作失败', false);
+  }
+  try { Promise.resolve(fn(el, el.dataset.id, e)).catch(failed); }
+  catch (err) { failed(err); }
 });
 document.addEventListener('input', e => {
   if (e.target.id === 'libSearch') { S.libQuery = e.target.value; renderLibGrid(); }
@@ -358,6 +336,7 @@ document.addEventListener('change', e => {
   if (e.target && e.target.id === 'backupFileInput') handleBackupImportSelect(e.target);
 });
 document.addEventListener('keydown', e => {
+  if (e.isComposing || e.repeat || e.keyCode===229) return;
   if (e.target && e.target.id === 'heroInput' && e.key === 'Enter' && !e.shiftKey) {
     e.preventDefault(); submitHeroFlow();
     return;
@@ -413,15 +392,16 @@ function shell(title, body) {
     ['inbox', 'inbox', '收件箱', '', '收件箱'],
     ['confirm', 'flag', '待确认', pending ? '<b class="nav-badge">' + pending + '</b>' : '', '待确认'],
     ['library', 'layers', '卡片库', '', '卡片库'],
-    ['review', 'calcheck', '今日复习', due ? '<b class="nav-badge due">' + due + '</b>' : '', '复习']
+    ['review', 'calcheck', '今日复习', due ? '<b class="nav-badge due">' + due + '</b>' : '', '复习'],
+    ['insights','clock','学习记录','','记录']
   ]);
   const navExplore = renderNavItems([
     ['toolbox', 'book', '工具箱', '', '工具'],
-    ['palace', 'landmark', '记忆宫殿', '<i class="nav-p1">预览</i>', '宫殿'],
+    ['palace', 'landmark', '记忆宫殿', '', '宫殿'],
     ['lab', 'eye', '对比实验', '<i class="nav-p1">实验</i>', '实验']
   ]);
 
-  const banner = (due && S.route !== 'review' && S.route !== 'home')
+  const banner = (due && ['inbox','confirm','library'].includes(S.route))
     ? '<div class="banner reveal">' + ic('bell') +
       '<span>今日有 <b>' + due + '</b> 张卡片到期，已连续学习 <b>' + DB.profile.streakDays + '</b> 天</span>' +
       '<button class="btn sm primary" data-act="goReview">开始复习 ' + ic('chevr') + '</button></div>'
@@ -429,7 +409,7 @@ function shell(title, body) {
 
   /* 移动端底栏（≤820px 显示）：主页 / 收件箱 / [丢入] / 复习 / 更多，
      待确认、卡片库、工具箱、记忆宫殿、对比实验收进「更多」弹层 */
-  const mbInMore = ['confirm', 'library', 'palace', 'lab', 'toolbox'].indexOf(S.route) >= 0;
+  const mbInMore = ['confirm', 'library', 'palace', 'lab', 'toolbox', 'insights'].indexOf(S.route) >= 0;
   const mbTab = (route, icon, label, badge) =>
     '<a href="#/' + route + '" class="mb-tab' + (S.route === route ? ' active' : '') + '"' +
     (S.route === route ? ' aria-current="page"' : '') + '>' +
@@ -455,8 +435,9 @@ function shell(title, body) {
       mbRow('confirm', 'flag', '待确认', pending ? '<b class="nav-badge">' + pending + '</b>' : '') +
       mbRow('library', 'layers', '卡片库') +
       mbRow('toolbox', 'book', '工具箱') +
-      mbRow('palace', 'landmark', '记忆宫殿', '<i class="nav-p1">预览</i>') +
+      mbRow('palace', 'landmark', '记忆宫殿') + mbRow('insights','clock','学习记录') +
       mbRow('lab', 'eye', '对比实验', '<i class="nav-p1">实验</i>') +
+      '<button class="mb-row" data-act="pilot">'+ic('edit')+'<span>试用反馈</span></button>' +
       '<button class="mb-row" data-act="dataModalOpen">' + ic('sliders') + '<span>数据备份与恢复</span>' + ic('chevr', 'chev') + '</button>' +
     '</div>';
 
@@ -473,15 +454,16 @@ function shell(title, body) {
     '<div class="app-shell">' +
       '<aside class="sidebar" aria-label="侧边导航">' +
         '<div class="logo">' +
-          '<span class="logo-mark">' + ic('spark') + '</span>' +
-          '<div class="logo-text"><b>拾忆</b><i>收藏 ≠ 掌握</i></div>' +
+          '<img src="assets/leaf.svg" width="42" height="42" alt="">' +
+          '<div class="logo-text"><b>拾忆</b><i>温故而知新</i></div>' +
         '</div>' +
         '<nav class="nav" aria-label="主导航">' +
-          '<div class="nav-section-lbl">工作流</div>' + navPrimary +
-          '<div class="nav-section-lbl">深化与实验</div>' + navExplore +
+          '<div class="nav-section-lbl">学习</div>' + navPrimary +
+          '<div class="nav-section-lbl">探索</div>' + navExplore +
         '</nav>' +
         '<div class="sidebar-bottom">' +
-          '<button class="btn primary block" data-act="addOpen">' + ic('plus') + '丢入内容</button>' +
+          '<button class="sidebar-data-btn" data-act="pilot"><span>'+ic('edit')+'试用反馈</span>'+ic('chevr')+'</button>' +
+          '<button class="btn primary block" data-act="addOpen">' + ic('plus') + '添加材料</button>' +
           '<div class="sidebar-foot">' +
             '<span class="sidebar-foot-left">' + ic('flame') + '连续学习 ' + DB.profile.streakDays + ' 天</span>' +
             '<span class="sidebar-foot-meta">巩固 ' + masteredCount + '</span>' +
@@ -504,6 +486,7 @@ function shell(title, body) {
           '</div>' +
         '</header>' +
         '<div class="view-wrap' + (isWideSplit ? ' wide-split' : '') + '">' +
+          '<div id="storageNotice" role="alert" '+(DB.storageError?'':'hidden')+'>'+esc(DB.storageError)+'</div>'+demoBanner()+
           banner +
           '<div class="view">' + body + '</div>' +
         '</div>' +
@@ -515,7 +498,7 @@ function shell(title, body) {
 
 /* ---------------- Hero 丢入区（agent 式主入口） ---------------- */
 function detectKind(v) {
-  return /https?:\/\/|^www\./i.test(v.trim()) ? 'link' : 'text';
+  return /^(?:https?:\/\/|www\.)[^\s]+$/i.test(v.trim()) ? 'link' : 'text';
 }
 function autoResizeHero(ta) {
   if (!ta) return;
@@ -547,10 +530,11 @@ function handleHeroFileSelect(inputEl) {
       toast('未读取到有效文本（仅支持 .md / .txt / .html / .csv 等纯文本文档）', false);
       return;
     }
-    const clipped = text.slice(0, 24000);
+    if (text.length>SOURCE_TEXT_LIMIT){toast('正文超过 '+SOURCE_TEXT_LIMIT+' 字，请分章导入。',false);return;}
+    const clipped = limitSourceText(text);
     S.heroFile = file.name;
     S.heroFileObj = { name: file.name, content: clipped, chars: clipped.length };
-    stopHeroTyper();
+
     updateHeroHint();
     toast('已载入文档「' + file.name + '」（' + clipped.length + ' 字）', true);
   };
@@ -575,13 +559,14 @@ function updateHeroHint() {
   }
   const ta = $('#heroInput');
   const v = ta ? ta.value.trim() : '';
-  if (!v) { hint.innerHTML = ic('spark') + '粘贴链接、输入文字或导入 .md / .txt 文档'; return; }
+  if (!v) {hint.innerHTML='支持 TXT、Markdown、HTML、CSV 和 JSON';return;}
   if (detectKind(v) === 'link') {
+    if(portable){hint.textContent='单文件版无法读取网页，请复制网页正文。';return;}
     let host = '网页链接';
     try { host = new URL(v.startsWith('http') ? v : 'https://' + v).hostname.replace(/^www\./, ''); } catch (e) {}
-    hint.innerHTML = ic('link') + '识别为链接 · <b>' + esc(host) + '</b> · Enter 开始分析 · <button class="link-btn" data-act="heroClearText">清空</button>';
+    hint.innerHTML = ic('link') + '识别为链接 · <b>' + esc(host) + '</b> · Enter 提交 · <button class="link-btn" data-act="heroClearText">清空</button>';
   } else {
-    hint.innerHTML = ic('type') + '识别为文本 · ' + v.length + ' 字 · Enter 开始分析 · <button class="link-btn" data-act="heroClearText">清空</button>';
+    hint.innerHTML = ic('type') + '识别为文本 · ' + v.length + ' 字 · Enter 提交 · <button class="link-btn" data-act="heroClearText">清空</button>';
   }
 }
 function focusHero() {
@@ -608,6 +593,10 @@ async function submitHeroFlow() {
     kind = detectKind(v);
     value = v;
   }
+  if (portable && kind==='link') {toast('单文件版请直接粘贴原文。',false);return;}
+  if (kind !== 'link' && value.length > SOURCE_TEXT_LIMIT) {toast('超过 '+SOURCE_TEXT_LIMIT+' 字，请分章录入。',false);return;}
+  const mode=readMode, offline=mode==='offline';
+  const analyze = id => api[offline?'offlineCard':'analyzeCapture'](id,()=>updateCapSteps(id));
   S.submitting = true;
   const btn = document.querySelector('[data-act="heroSubmit"]');
   if (btn) { btn.disabled = true; btn.classList.add('busy'); }
@@ -620,18 +609,19 @@ async function submitHeroFlow() {
       const target = DB.captureById(S.replenishFor);
       S.replenishFor = null;
       if (target) {
-        target.raw = String(value).slice(0, 24000);
+        target.raw = limitSourceText(value); target.mode=readMode; target.demo=false;
         target.replenished = true;
         if (goal) target.goal = goal.slice(0, 60);   // 补录时也可带目标
         target.status = 'processing'; target.step = 0;
         target.failReason = null; target.fetchError = null;
-        DB.save();
-        toast('正文已附到原收藏 · AI 重新分析');
+        DB.commit({ cap: target });
+        toast('已补录正文，正在处理');
         render();
-        const res = await api.analyzeCapture(target.id, () => updateCapSteps(target.id));
+        const res = await analyze(target.id);
         if (res && res.restricted) toast('仍是抓取受限：' + (target.failReason || '该页面需要登录或付费'), false);
         else if (res && res.failed) toast('未能生成分析：' + (target.failReason || '未知原因'), false);
-        else if (res && res.card) toast('分析完成 · 判定为值得读，卡片已生成', true);
+        else if(res?.duplicate) toast('已打开相同材料的记录');
+    else if (res && res.card) toast(offline?'已摘录原句并生成卡片':'研读完成，已生成卡片', true);
         else if (res) toast('分析完成 · 判定为无阅读价值，待你确认', false);
         if (S.route === 'report' && S.reportId === target.id) render();
         else go('report', target.id);
@@ -643,18 +633,25 @@ async function submitHeroFlow() {
       updateHeroHint();
       toast('补录请直接粘贴正文文字，本次按普通提交处理', false);
     }
-    const cap = await api.submitCapture({ kind, value, filename, goal });
-    toast('已加入收件箱 · AI 开始分析');
+    const cap = await api.submitCapture({ kind, value, filename, goal,mode,demo:value===CLASS_NOTE });
+    toast(offline?'正在摘录原句':'正在研读材料');
     render();
-    const res = await api.analyzeCapture(cap.id, () => updateCapSteps(cap.id));
+    const res = await analyze(cap.id);
     if (res && res.restricted) toast('抓取受限：该页面需要登录或付费，可选中正文粘贴后再分析', false);
     else if (res && res.failed) toast('未能生成分析：' + (cap.failReason || '未知原因'), false);
-    else if (res && res.card) toast('分析完成 · 判定为值得读，卡片已生成', true);
+    else if(res?.duplicate) toast('已打开相同材料的记录');
+    else if (res && res.card) toast(offline?'已摘录原句并生成卡片':'研读完成，已生成卡片', true);
     else if (res) toast('分析完成 · 判定为无阅读价值，待你确认', false);
     if (S.route === 'report' && S.reportId === cap.id) render();
     else go('report', cap.id);
+  } catch(err){
+    if (err.name === 'StorageWriteError' && S.route === 'home') render();
+    const box=$('#heroInput');if(box&&!box.value){box.value=value;autoResizeHero(box);updateHeroHint();}
+    if($('#heroGoal'))$('#heroGoal').value=goal;
+    toast(err.message||'处理失败，请重试。',false);
   } finally {
     S.submitting = false;
+    const current=$('[data-act="heroSubmit"]');if(current){current.disabled=false;current.classList.remove('busy');}
     if (btn) { btn.disabled = false; btn.classList.remove('busy'); }
   }
 }
@@ -663,77 +660,21 @@ async function submitHeroFlow() {
 function greeting() {
   const h = new Date().getHours();
   const g = h < 5 ? '夜深了' : h < 9 ? '早上好' : h < 12 ? '上午好' : h < 14 ? '中午好' : h < 18 ? '下午好' : h < 23 ? '晚上好' : '夜深了';
-  return g + '，' + DB.profile.name;
+  return '拾忆 · '+g;
 }
 function renderHome() {
-  const due = DB.dueCards().length;
-  const pending = DB.pendingCaptures().length;
-  const totalCards = DB.cards.length;
-  const recent = DB.captures.filter(c => c.status !== 'dropped').slice(0, 3);
-
-  /* 艾宾浩斯记忆节律微图表数据（D0..D30 + 已巩固，零外部图表库开销） */
-  const stageCounts = [0, 0, 0, 0, 0, 0, 0];
-  DB.cards.forEach(c => {
-    if (c.status === 'mastered' || c.stage >= 6) stageCounts[6] += 1;
-    else if (c.status !== 'archived') {
-      const st = Math.max(0, Math.min(5, Number(c.stage) || 0));
-      stageCounts[st] += 1;
-    }
-  });
-  const maxStage = Math.max(1, ...stageCounts);
-  const stageNames = ['D0', 'D1', 'D3', 'D7', 'D14', 'D30', '巩固'];
-  const activeCaps = DB.captures.filter(c => c.status !== 'dropped');
-  const analyzedCaps = activeCaps.filter(c => c.status === 'analyzed');
-  const convRate = activeCaps.length ? Math.round((analyzedCaps.length / activeCaps.length) * 100) : 0;
-
-  const rhythmHTML =
-    '<section class="rhythm-card reveal" aria-label="记忆节律分布">' +
-      '<div class="rhythm-head">' +
-        '<div class="rhythm-title"><b>记忆节律</b><span>艾宾浩斯复习间隔分布</span></div>' +
-        '<div class="rhythm-stats">' +
-          '<span>卡片池 <b>' + totalCards + '</b></span>' +
-          '<span>已巩固 <b>' + stageCounts[6] + '</b></span>' +
-          '<span>净转化率 <b>' + convRate + '%</b></span>' +
-          '<button class="link-btn" data-act="nav" data-nav="library">卡片库 ' + ic('chevr') + '</button>' +
-        '</div>' +
-      '</div>' +
-      '<div class="rhythm-bars">' +
-        stageCounts.map((cnt, idx) => {
-          const hPct = cnt ? Math.max(18, Math.round((cnt / maxStage) * 100)) : 0;
-          const cls = 'rhythm-col' + (cnt ? ' has' : '') + (idx === 6 ? ' mastered' : '');
-          return '<div class="' + cls + '">' +
-            '<span class="rhythm-cnt">' + cnt + '</span>' +
-            '<div class="rhythm-track"><div class="rhythm-fill" style="height:' + hPct + '%"></div></div>' +
-            '<span class="rhythm-lbl">' + stageNames[idx] + '</span>' +
-          '</div>';
-        }).join('') +
-      '</div>' +
-    '</section>';
-
-  const body =
-    heroHTML() +
-    '<div class="ov-row reveal">' +
-      '<div class="ov-card">' +
-        '<span class="ov-num' + (!due ? ' zero' : '') + '">' + due + '</span>' +
-        '<div class="ov-main"><b>今日待复习</b><span>' + (due ? '按遗忘曲线，今天有 ' + due + ' 张卡片到期' : '今日无到期 · 全部完成') + '</span></div>' +
-        (due ? '<button class="btn sm primary" data-act="goReview">' + ic('calcheck') + '开始复习</button>'
-             : '<button class="btn sm ghost" data-act="nav" data-nav="library">去卡片库</button>') +
-      '</div>' +
-      '<div class="ov-card">' +
-        '<span class="ov-num' + (pending ? ' warn' : ' zero') + '">' + pending + '</span>' +
-        '<div class="ov-main"><b>待确认</b><span>' + (pending ? 'AI 判定无阅读价值，等你裁决' : '没有需要裁决的内容') + '</span></div>' +
-        (pending ? '<button class="btn sm ghost" data-act="nav" data-nav="confirm">去处理</button>' : '') +
-      '</div>' +
-    '</div>' +
-    rhythmHTML +
-    (recent.length ? '<div class="home-sec reveal"><h3>最近收藏</h3><button class="link-btn" data-act="nav" data-nav="inbox">查看收件箱 ' + ic('chevr') + '</button></div>' +
-      '<div class="home-recent">' + recent.map(captureCard).join('') + '</div>' : '');
-  return shell(greeting(), body);
+  const recent=DB.captures.filter(c=>c.status!=='dropped').slice(0,3);
+  const body=introHero()+heroHTML()+todayCards()+
+    (recent.length ? '<div class="home-sec reveal"><h3>最近收藏</h3><button class="link-btn" data-act="nav" data-nav="inbox">全部收藏 '+ic('chevr')+'</button></div>'+
+      '<div class="home-recent">'+recent.map(captureCard).join('')+'</div>' :
+      '<div class="demo-option"><span>第一次来？体验示例库，随时可以移除示例。</span><button class="link-btn" data-act="loadDemo">探索示例库 '+ic('chevr')+'</button></div>');
+  return shell(greeting(),body);
 }
 
 /* ---------------- 收件箱 ---------------- */
 function statusChip(c) {
-  if (c.status === 'processing') return '<span class="chip proc">' + ic('loader') + 'AI 分析中</span>';
+  if(c.status==='analyzed'&&c.offline)return '<span class="chip ok">'+ic('book')+'原文摘读</span>';
+  if (c.status === 'processing') return '<span class="chip proc">' + ic('loader') + '处理中</span>';
   if (c.status === 'analyzed') return c.userDecision === 'keep'
     ? '<span class="chip ok">' + ic('checkc') + '已保留 · 用户决定</span>'
     : '<span class="chip ok">' + ic('checkc') + '已转化 · 值得读</span>';
@@ -756,28 +697,22 @@ function processSteps(c) {
   '</div>';
 }
 function heroHTML() {
-  return '<div class="hero reveal">' +
-    '<div class="hero-head">' +
-      '<span class="hero-badge">' + ic('spark') + '智能读前筛选</span>' +
-      '<span class="hero-sub">链接、文字或本地文档 · 先判断阅读价值，再沉淀记忆卡片</span>' +
-    '</div>' +
-    '<textarea id="heroInput" rows="3" placeholder="粘贴文章链接，或直接放入想留下的文字内容…"></textarea>' +
-    '<div class="hero-goal-row">' + ic('search') + '<input id="heroGoal" placeholder="我想知道什么？（选填，报告首屏直接回答并定位原句）">' + '</div>' +
-    '<input type="file" id="heroFileInput" accept=".txt,.md,.markdown,.html,.htm,.csv,.json" hidden>' +
-    '<div class="hero-foot">' +
-      '<div class="hero-hint" id="heroHint">' + ic('spark') + '粘贴链接、输入文字或导入 .md / .txt 文档</div>' +
-      '<div class="hero-actions">' +
-        '<button class="icon-btn" data-act="heroFilePick" title="导入本地文档（.md / .txt / .html）" aria-label="导入本地文档">' + ic('upload') + '</button>' +
-        '<button class="btn primary" data-act="heroSubmit">' + ic('spark') + '开始分析</button>' +
-      '</div>' +
-    '</div>' +
-  '</div>';
+  return `<section class="hero reveal input-well"><div class="hero-head"><div class="choice">
+    <button data-act="readMode" data-mode="offline" aria-pressed="${readMode==='offline'}">${ic('book')}原文摘读</button>
+    <button data-act="readMode" data-mode="ai" aria-pressed="${readMode==='ai'}">${ic('spark')}AI 研读</button></div>
+    <span id="modeHelp" class="hero-sub"></span></div>
+    <textarea id="heroInput" aria-label="阅读材料" rows="3" placeholder="粘贴一段课堂笔记、文章或网页链接…"></textarea>
+    <div class="hero-goal-row">${ic('search')}<input id="heroGoal" aria-label="阅读问题" maxlength="60" placeholder="想弄清哪个问题？（选填）"></div>
+    <input type="file" id="heroFileInput" accept=".txt,.md,.markdown,.html,.htm,.csv,.json" hidden>
+    <div class="hero-foot"><div class="hero-hint" id="heroHint"></div><div class="hero-actions">
+      <button class="btn ghost" data-act="heroFilePick" aria-label="导入本地文档">${ic('upload')}导入文档</button>
+      <button class="btn primary" data-act="heroSubmit">提取原文卡</button></div></div></section>`;
 }
 function captureCard(c) {
   return '<div class="capture card reveal' + (c.status === 'processing' ? ' processing' : '') + '" data-cap="' + c.id + '">' +
-    (c.cover ? '<img class="cover" src="' + c.cover + '" alt="">' : '<span class="cover ph">' + ic('book') + '</span>') +
+    (coverPath(c.cover) ? '<img class="cover" src="' + coverPath(c.cover) + '" alt="">' : '<span class="cover ph">' + ic('book') + '</span>') +
     '<div class="cap-main">' +
-      '<div class="cap-top">' + statusChip(c) + (c.replenished ? '<span class="chip mute">' + ic('type') + '用户补充正文</span>' : '') + '<span class="meta">' + ic(TYPE_ICON[c.type]) + ' ' + esc(c.sourceName) + ' · ' + esc(c.collectedAt) + '</span></div>' +
+      '<div class="cap-top">' + statusChip(c) + (c.demo?'<span class="chip mute">示例</span>':'') + (c.replenished ? '<span class="chip mute">' + ic('type') + '用户补充正文</span>' : '') + '<span class="meta">' + ic(TYPE_ICON[c.type]) + ' ' + esc(c.sourceName) + ' · ' + esc(c.collectedAt) + '</span></div>' +
       '<h3 class="cap-title">' + esc(c.title) + '</h3>' +
       (c.status === 'processing' ? processSteps(c) : '') +
       (c.status === 'failed' ? '<p class="warn-line">' + ic('alert') + esc(c.failReason || '处理失败') + '</p>' +
@@ -792,7 +727,7 @@ function captureCard(c) {
         : '<p class="sub-line">AI 判定无阅读价值，等你裁决 — 可在「待确认」中处理。</p>') : '') +
     '</div>' +
     '<div class="cap-side">' +
-      (c.status === 'analyzed' ? '<button class="btn sm ghost" data-act="viewReport" data-id="' + c.id + '">分析报告 ' + ic('chevr') + '</button><button class="btn sm" data-act="openCard" data-id="' + c.cardId + '">' + ic('layers') + '查看卡片</button>' : '') +
+      ((c.status === 'analyzed'||c.status==='failed') ? '<button class="btn sm ghost" data-act="viewReport" data-id="' + c.id + '">分析报告 ' + ic('chevr') + '</button>' + (c.cardId && DB.cardById(c.cardId)?'<button class="btn sm" data-act="openCard" data-id="' + c.cardId + '">' + ic('layers') + '查看卡片</button>':'') : '') +
       (c.status === 'awaiting' ? '<button class="btn sm ghost" data-act="viewReport" data-id="' + c.id + '">查看报告 ' + ic('chevr') + '</button>' : '') +
     '</div>' +
   '</div>';
@@ -855,7 +790,7 @@ function renderInboxList() {
     if (q) dropped = dropped.filter(c => captureSearchText(c).includes(q));
     el.innerHTML = dropped.length
       ? dropped.map(trashCardHTML).join('')
-      : '<div class="empty">' + ic('trash', 'big') + '<h3>回收站是空的</h3><p>丢弃的内容会在这里保留 30 天，随时可恢复回原状态。</p></div>';
+      : '<div class="empty">' + ic('trash', 'big') + '<h3>回收站是空的</h3><p>丢弃的内容会在这里保留，可随时恢复。</p></div>';
     return;
   }
   let list = DB.captures.filter(c => c.status !== 'dropped');
@@ -867,7 +802,7 @@ function renderInboxList() {
   /* 工单09：在「全部」且无搜索过滤时，回收站入口同时保留在收件箱底部 */
   const droppedAll = (f === 'all' && !q) ? DB.captures.filter(c => c.status === 'dropped') : [];
   const trash = droppedAll.length
-    ? '<div class="trash-sec"><h3>' + ic('trash') + '回收站 · ' + droppedAll.length + ' 条（30 天内可恢复）</h3>' +
+    ? '<div class="trash-sec"><h3>' + ic('trash') + '回收站 · ' + droppedAll.length + ' 条（可恢复）</h3>' +
       droppedAll.map(trashCardHTML).join('') + '</div>'
     : '';
   el.innerHTML = (!list.length && !droppedAll.length)
@@ -972,7 +907,7 @@ function renderLibGrid() {
             ? '暂停复习'
             : (isDue ? '待复习' : (c.nextLabel || '按计划顺延')) + (c.reviews ? ' · 已练 ' + c.reviews + ' 次' : '');
         return '<button class="kcard note-card reveal' + (isDue ? ' due' : '') + '" data-act="openCard" data-id="' + c.id + '">' +
-          '<div class="kcard-head">' + statusBadge + '<div class="kcard-tags">' + tagsHtml + '</div></div>' +
+          '<div class="kcard-head">' + statusBadge + '<div class="kcard-tags">' + (c.demo?'<span class="ktag-mini">示例</span>':'') + tagsHtml + '</div></div>' +
           '<h3>' + esc(c.title) + '</h3>' +
           (previewPts ? '<ul class="kcard-preview">' + previewPts + '</ul>' : '') +
           '<div class="kfoot">' +
@@ -990,22 +925,23 @@ function saveReviewRound() {
   const r = S.review;
   try { localStorage.setItem(REVIEW_KEY, JSON.stringify({
     queue: r.queue, idx: r.idx, answers: r.answers, done: r.done,
-    forgot: r.forgot, total: r.total, finished: r.finished
-  })); } catch (e) {}
+    forgot: r.forgot, total: r.total, finished: r.finished, practice:!!r.practice, tour:r.tour||null, day:dateKeyFromOffset(0), currentCount:r.expectedReviews
+  })); } catch (e) {DB.noteStorageFailure(e);}
 }
 function clearReviewRound() { try { localStorage.removeItem(REVIEW_KEY); } catch (e) {} }
 function restoreReviewRound() {
   let d = null;
   try { d = JSON.parse(localStorage.getItem(REVIEW_KEY) || 'null'); } catch (e) {}
   if (!d || !Array.isArray(d.queue) || !d.queue.length || d.finished) return false;
-  const queue = d.queue.filter(id => DB.cardById(id));
-  if (!queue.length) return false;
-  S.review = {
-    queue, idx: Math.min(d.idx || 0, queue.length - 1), flipped: false,
-    total: d.total || queue.length, answers: d.answers || 0,
-    done: Math.min(d.done || 0, d.total || queue.length),
-    forgot: d.forgot || 0, finished: false, resumed: true
-  };
+  if(d.day && d.day!==dateKeyFromOffset(0)){clearReviewRound();return false;}
+  const idx=Math.max(0,Number(d.idx)||0);
+  const keep=id=>{const card=DB.cardById(id);return !!card && card.status!=='archived';};
+  const before=d.queue.slice(0,idx).filter(keep);
+  const rest=d.queue.slice(idx).filter(id=>keep(id)&&(d.practice||DB.cardById(id).due));
+  if(!rest.length){clearReviewRound();return false;}
+  const done=Math.max(0,Number(d.done)||0);
+  S.review={queue:before.concat(rest),idx:before.length,flipped:false,done,total:done+new Set(rest).size,
+    answers:d.answers||0,forgot:d.forgot||0,finished:false,practice:!!d.practice,tour:d.tour||null,resumed:true};
   return true;
 }
 function initReview(allowPractice) {
@@ -1027,38 +963,47 @@ function renderReview() {
   const r = S.review;
   /* 安全护栏：队列中的卡若已被删除则跳过 */
   if (!r.finished && r.queue.length) {
-    while (r.idx < r.queue.length && !DB.cardById(r.queue[r.idx])) r.queue.splice(r.idx, 1);
+    while (r.idx<r.queue.length) {
+      const c=DB.cardById(r.queue[r.idx]);
+      if(c&&c.status!=='archived'&&(r.practice||c.due))break;
+      r.queue.splice(r.idx,1); r.total=r.done+new Set(r.queue.slice(r.idx)).size; r.flipped=false;
+    }
     if (r.idx >= r.queue.length) { r.finished = true; clearReviewRound(); }
   }
   let body;
   const hasPracticeCards = DB.cards.some(c => c.status !== 'archived');
   if (!r.queue.length && !r.finished) {
-    body = '<div class="empty">' + ic('checkc', 'big') + '<h3>今日到期卡片已全部复习</h3><p>队列里暂无到期的卡片，系统将在到达新间隔日期时自动提醒你。</p>' +
+    body = '<div class="empty">' + ic('checkc', 'big') + '<h3>今日到期卡片已全部复习</h3><p>队列里暂无到期的卡片，回到这里即可查看新的到期卡片。</p>' +
       '<div class="row-actions" style="justify-content:center">' +
         (hasPracticeCards ? '<button class="btn primary" data-act="reviewPractice">' + ic('refresh') + '自由加练一轮</button>' : '') +
         '<button class="btn ghost" data-act="nav" data-nav="library">去卡片库看看</button>' +
       '</div></div>';
   } else if (r.finished) {
     body = '<div class="review-wrap"><div class="done-card reveal">' + ic('checkc', 'big') +
-      '<h2>' + (r.practice ? '自由加练完成' : '今日复习完成') + '</h2>' +
+      '<h2>' + (r.tour?'漫游完成':r.practice ? '自由加练完成' : '本轮复习完成') + '</h2>' +
       '<p>本轮共 <b>' + r.total + '</b> 张卡片 · 作答 <b>' + r.answers + '</b> 次' +
       (r.forgot ? ' · 其中 <b>' + r.forgot + '</b> 次忘记回到 D0' : '') + '。系统已按真实日期排好下次间隔。</p>' +
       '<div class="done-stages">' + STAGE_SHORT.slice(0, 6).map(s => '<span class="pill">' + s + '</span>').join('') + '</div>' +
       '<div class="row-actions" style="justify-content:center">' +
-        (hasPracticeCards ? '<button class="btn" data-act="reviewAgain">' + ic('refresh') + '自由加练一轮</button>' : '') +
+        (DB.dueCards().length?'<button class="btn primary" data-act="reviewStart">继续今日复习</button>':'')+
+        '<button class="btn ghost" data-act="nav" data-nav="insights">学习记录</button>'+
+        (hasPracticeCards && !DB.dueCards().length ? '<button class="btn" data-act="reviewAgain">' + ic('refresh') + '自由加练一轮</button>' : '') +
         '<button class="btn ghost" data-act="nav" data-nav="library">查看卡片库</button>' +
       '</div></div></div>';
   } else {
     const card = DB.cardById(r.queue[r.idx]);
-    const stageTxt = STAGE_SHORT[Math.min(card.stage, 5)] || '已巩固';
+    if(r.currentId!==card.id||r.currentIndex!==r.idx){
+      r.currentId=card.id;r.currentIndex=r.idx;r.startedAt=Date.now();r.expectedReviews=card.reviews;
+    }
+    const stageTxt = STAGE_SHORT[card.stage] || '已巩固';
     const progressPct = r.total ? Math.min(100, Math.round((r.done / r.total) * 100)) : 0;
-    body = '<div class="review-wrap">' +
-      '<div class="review-head reveal"><span class="meta">' + (r.practice ? '<span class="chip mute">自由加练</span> ' : '') + '已完成 ' + r.done + ' / ' + r.total + ' 张 · 作答 ' + r.answers + ' 次' + (r.resumed ? ' · 已续接上次进度' : '') + ' · 当前间隔</span><span class="stage-pill">' + stageTxt + '</span></div>' +
+    body = '<div class="review-wrap">' + (r.tour?tourHeading(card):'') +
+      '<div class="review-head reveal"><span class="meta">' + (r.practice ? '<span class="chip mute">自由加练</span> ' : '') + '已完成 ' + r.done + ' / ' + r.total + ' 张 · 作答 ' + r.answers + ' 次' + (r.resumed ? ' · 已续接上次进度' : '') + ' · 基准阶段</span><span class="stage-pill">' + stageTxt + '</span></div>' +
       '<div class="review-progress" aria-hidden="true"><i style="width:' + progressPct + '%"></i></div>' +
       '<div class="flash' + (r.flipped ? ' flipped' : '') + '">' +
         '<div class="flash-inner">' +
           '<div class="face front">' +
-            '<div class="ktag">' + card.tags.map(t => '<span class="chip mute">' + esc(t) + '</span>').join('') + '</div>' +
+            '<div class="ktag">' + (card.demo?'<span class="chip mute">示例卡</span>':'')+card.tags.map(t => '<span class="chip mute">' + esc(t) + '</span>').join('') + '</div>' +
             '<h2>' + esc(card.title) + '</h2>' +
             '<p class="hint-line">先在脑中主动回忆要点，再翻面核对</p>' +
             (!r.flipped ? '<button class="btn primary" data-act="flip">' + ic('eye') + '翻面核对<kbd class="kbd">Space</kbd></button>' : '') +
@@ -1066,7 +1011,7 @@ function renderReview() {
           (r.flipped ?
           '<div class="face back">' +
             '<ol class="pts">' + card.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
-            (card.excerpt ? '<blockquote>' + esc(card.excerpt) + excerptTag(card) + '</blockquote>' : '') +
+            (card.excerpt && !card.points.includes(card.excerpt) ? '<blockquote>' + esc(card.excerpt) + excerptTag(card) + '</blockquote>' : '') +
             '<p class="meta">' + (card.sourceUrl ? ic('link') + ' ' : '') + esc(card.sourceName) + '</p>' +
             '<div class="fb-row">' +
               '<button class="fb forgot" data-act="feedback" data-f="forgot">' + ic('rotl') + '<b>忘记 <kbd class="kbd">1</kbd></b><i>回到 D0</i></button>' +
@@ -1082,58 +1027,9 @@ function renderReview() {
   return shell('今日复习', body);
 }
 
-/* ---------------- 记忆宫殿（P1 · 交互式预览） ----------------
- * 用真实的卡片数据做房间分布预览：点房间看哪些卡将来住在这里，
- * 点卡片直接打开详情；漫游复习上线后仍回写同一套艾宾浩斯计划（规则 R1）。 */
-const PALACE_ROOMS = [
-  { id: 'study', name: '书房', icon: 'book', match: ['分布式', '后端', '算法', '网络', '技术解读'] },
-  { id: 'living', name: '客厅', icon: 'home', match: ['思维模型', '效率方法', '经验分享'] },
-  { id: 'commute', name: '通勤路线', icon: 'zap', match: ['认知科学', '学习方法', '研究解读'] },
-  { id: 'atelier', name: '工作台', icon: 'edit', match: [] }
-];
-function palaceAssign() {
-  const map = {};
-  PALACE_ROOMS.forEach(r => { map[r.id] = []; });
-  DB.cards.forEach(c => {
-    const room = PALACE_ROOMS.find(r => r.match.length && c.tags.some(t => r.match.includes(t)));
-    map[room ? room.id : 'atelier'].push(c);
-  });
-  return map;
-}
-function renderPalace() {
-  const assigned = palaceAssign();
-  const rooms = PALACE_ROOMS.map(r => ({ ...r, cards: assigned[r.id] || [] }));
-  const cur = rooms.find(r => r.id === S.palaceRoom) || rooms[0];
-  const mapHtml = rooms.map(r =>
-    '<button class="palace-room' + (r.id === cur.id ? ' on' : '') + '" data-act="palaceRoom" data-room="' + r.id + '">' +
-      '<div class="pr-head">' + ic(r.icon) + '<span>' + r.name + '</span><span class="pr-count">' + r.cards.length + ' 张</span></div>' +
-      '<p class="pr-sub">' + (r.cards.length ? '点开看哪些卡将来住在这里' : '暂时空着') + '</p>' +
-    '</button>').join('');
-  const panel =
-    '<div class="palace-panel reveal">' +
-      '<h3 class="pp-head">' + ic('landmark') + '漫步' + esc(cur.name) + ' · ' + cur.cards.length + ' 张卡片</h3>' +
-      (cur.cards.length
-        ? cur.cards.map(c =>
-            '<button class="palace-card" data-act="openCard" data-id="' + c.id + '">' +
-              '<span class="pp-title">' + esc(c.title) + '</span>' +
-              '<span class="pill">' + (c.status === 'mastered' ? '已巩固' : c.status === 'archived' ? '已归档' : STAGE_SHORT[c.stage]) + '</span>' +
-            '</button>').join('')
-        : '<p class="hint-line">这个房间还没有卡片，去卡片库丢点内容进来。</p>') +
-    '</div>';
-  const body =
-    '<div class="empty" style="border:none;padding-bottom:6px">' + ic('landmark', 'big') +
-      '<h3>记忆宫殿 · P1 即将上线</h3>' +
-      '<p>下面是用你<b>真实的卡片数据</b>生成的房间分布预览：点房间，看哪些卡片将来会住进这里；漫游复习上线后，结果仍回写同一套艾宾浩斯计划（规则 R1）。</p>' +
-    '</div>' +
-    '<div class="palace-map reveal">' + mapHtml + '</div>' + panel +
-    '<div class="palace-foot"><button class="btn ghost" data-act="nav" data-nav="library">先去卡片库</button></div>';
-  return shell('记忆宫殿', body);
-}
-
 function aiSourceChip(c) {
-  return c.realAI
-    ? '<span class="chip ai">' + ic('zap') + 'DeepSeek 实时分析</span>'
-    : '<span class="chip mute">' + ic('book') + '演示数据 · AI 未接通</span>';
+  const label=c.offline?'原文摘读':c.realAI?'AI 生成，请核对原文':c.demo?'示例卡片':'人工整理';
+  return '<span class="chip mute">'+ic('book')+label+'</span>';
 }
 
 /* ---------------- 提示词 A/B 对比实验室 ---------------- */
@@ -1156,7 +1052,7 @@ function renderLab() {
       '</div>' +
     '</div>' +
     '<div id="labBody">' + (S.labResult ? labResultHTML(S.labResult) : S.labPending ? labPendingHTML(S.labPrev) : '') + '</div>';
-  return shell('提示词实验室', body);
+  return shell('对比实验', localCheckHTML() + (portable ? '' : aiNotice()+body));
 }
 /* 工单14：新请求进行中时展示本轮状态，上次结果折叠标注为「上次」 */
 function labPendingHTML(prev) {
@@ -1233,13 +1129,7 @@ function labResultHTML(r, isPrev) {
 }
 /* 落点解析：blockId 有效即定位到推荐段；quote 命中时追加句级高亮。
    quote 提供但找不到 → null（通用降级，不用不相关段落冒充）；quote 缺失 → 仅段级定位。 */
-function findQuoteInText(text, quote) {
-  if (!quote) return null;
-  if (text.includes(quote)) return quote;
-  const escRe = c => c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = text.match(new RegExp(quote.split('').map(escRe).join('\\s*')));
-  return m ? m[0] : null;
-}
+function findQuoteInText(text, quote) { return matchSourceQuote(text,quote); }
 function resolveLanding(blocks, p) {
   if (!Array.isArray(blocks) || !blocks.length || !p.blockId) return null;
   const byId = {};
@@ -1248,7 +1138,8 @@ function resolveLanding(blocks, p) {
   if (!start) return null;
   const endOk = p.endBlockId && byId[p.endBlockId] ? p.endBlockId : null;
   const actual = findQuoteInText(start.text, p.quote);
-  return { blockId: start.id, quote: actual || '', endBlockId: endOk };
+  if (!actual) return null;
+  return { blockId: start.id, quote: actual, endBlockId: endOk };
 }
 function buildSnapshotContentHTML(blocks, opts) {
   opts = opts || {};
@@ -1308,6 +1199,7 @@ function openSnapshotView(title, blocks, opts) {
   scrollSnapListToHit($('#overlay'));
 }
 async function labRunFlow() {
+  if (!capabilities.aiAvailable) return toast('在线对比需要配置 AI 服务，可使用上方的原文校验。',false);
   const inp = $('#labInput');
   const v = inp ? inp.value.trim() : '';
   if (!v) { toast('先粘贴链接或正文', false); if (inp) inp.focus(); return; }
@@ -1355,7 +1247,7 @@ function reportCardHTML(card, cap) {
     '<div class="rc-head">' + ic('layers') + '<b>知识卡片</b><span class="meta">' + cardPlanText(card) + '</span></div>' +
     '<h3>' + esc(card.title) + '</h3>' +
     '<ol class="pts">' + card.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
-    (card.excerpt ? '<blockquote>' + esc(card.excerpt) + excerptTag(card) + '</blockquote>' : '') +
+    (card.excerpt && !card.points.includes(card.excerpt) ? '<blockquote>' + esc(card.excerpt) + excerptTag(card) + '</blockquote>' : '') +
     '<div class="row-actions">' +
       '<button class="btn primary" data-act="goReview">' + ic('calcheck') + '开始今日复习</button>' +
       '<button class="btn" data-act="openCard" data-id="' + card.id + '">' + ic('edit') + '查看 / 编辑卡片</button>' +
@@ -1425,7 +1317,7 @@ function renderReport() {
   } else if (c.status === 'failed') {
     /* 工单02：失败有明确状态与原因，保留用户提交的链接，提供重试与补正文入口 */
     verdictBlock =
-      '<div class="verdict notworth reveal"><div class="v-badge">' + ic('alert') + '未能获取可分析的正文</div>' +
+      '<div class="verdict notworth reveal"><div class="v-badge">' + ic('alert') + '本次研读未完成</div>' +
       '<span class="chip err">处理失败</span>' +
       '<p class="v-reason"><b>失败原因：</b>' + esc(c.failReason || '未知原因') + '</p>' +
       (c.sourceUrl ? '<p class="v-reason"><b>提交的链接：</b>' + esc(c.sourceUrl) + '</p>' : '') +
@@ -1437,6 +1329,8 @@ function renderReport() {
       '</div></div>';
   } else if (!v) {
     verdictBlock = '<div class="verdict pending reveal">' + ic('loader') + '<p>AI 正在分析这条内容<span class="think-dots"><i></i><i></i><i></i></span></p>' + processSteps(c) + '</div>';
+  } else if(c.offline) {
+    verdictBlock='<div class="verdict worth reveal"><div class="v-badge">'+ic('book')+'原文摘读</div><p class="v-reason">从材料里选出原句，点击证据可回到上下文。未调用模型。</p></div>'+(card?reportCardHTML(card,c):'');
   } else if (worth) {
     verdictBlock =
       '<div class="verdict worth reveal"><div class="v-badge">' + ic('checkc') + '值得读</div>' +
@@ -1510,8 +1404,8 @@ function renderReport() {
   const reportMain =
     '<div class="report">' +
       '<div class="rep-head reveal">' +
-        (c.cover ? '<img class="rep-cover" src="' + c.cover + '" alt="">' : '') +
-        '<h2>' + esc(c.title) + '</h2>' +
+        (coverPath(c.cover) ? '<img class="rep-cover" src="' + coverPath(c.cover) + '" alt="">' : '') +
+        '<h2>' + (c.demo?'示例 · ':'')+esc(c.title) + '</h2>' +
         '<p class="meta">' + (c.replenished ? '<span class="chip mute">' + ic('type') + '用户补充正文</span> · ' : '') +
         (c.sourceUrl ? ic('link') + ' ' + domain + ' · ' : ic(TYPE_ICON[c.type]) + ' ') + esc(c.collectedAt) + ' · ' +
         (hasBlocks
@@ -1519,12 +1413,12 @@ function renderReport() {
           : '快照未留存') + '</p>' +
       '</div>' +
       (goalBlock ? goalBlock : '') +
-      (c.status === 'failed' ? stepsFailed : stepsAll) + verdictBlock + deepBlock +
+      (c.offline?'':c.status==='failed'?stepsFailed:c.status==='analyzed'||c.status==='awaiting'?stepsAll:'') + evidencePanelHTML(c) + verdictBlock + (capabilities.aiAvailable?deepBlock:'') +
     '</div>';
   const body = splitOpen
     ? '<div class="report-layout split">' + reportMain + splitPane + '</div>'
     : reportMain;
-  return shell('AI 分析报告', body);
+  return shell(c.offline?'摘读报告':'研读报告',body);
 }
 
 /* ---------------- 判定 / 重试流程 ---------------- */
@@ -1534,7 +1428,7 @@ async function decideFlow(id, action, el) {
   const res = await api.decideCapture(id, action);
   if (!res) return;
   if (action === 'drop') {
-    toast('已丢弃 · 进入回收站（30 天内可恢复）', false);
+    toast('已丢弃 · 进入回收站，可手动恢复', false);
     if (S.route === 'report') go('inbox');
   } else {
     toast('已保留 · 知识卡片已生成并进入复习计划', true);
@@ -1545,10 +1439,10 @@ async function retryFlow(id, el) {
   if (el) el.disabled = true;
   await api.retryCapture(id);
   render();
-  const res = await api.analyzeCapture(id, () => updateCapSteps(id));
+  const res = await api[DB.captureById(id)?.mode==='offline'?'offlineCard':'analyzeCapture'](id, () => updateCapSteps(id));
   if (res && res.restricted) toast('仍是抓取受限：该页面需要登录或付费', false);
   else if (res && res.failed) toast('重试仍失败：' + (res.cap.failReason || '未知原因'), false);
-  else if (res && res.card) toast('重试成功 · 判定为值得读，卡片已生成', true);
+  else if (res && res.card) toast('重试成功，已生成卡片',true);
   else toast('重试成功 · 分析完成', true);
   go('report', id);
 }
@@ -1572,19 +1466,26 @@ function confirmDrop(n) {
 
 /* ---------------- 复习反馈 ---------------- */
 async function feedbackFlow(f) {
-  const r = S.review;
-  const cardId = r.queue[r.idx];
-  const res = await api.reviewFeedback(cardId, f);
-  r.answers += 1;
-  if (f === 'forgot') { r.forgot += 1; r.queue.push(cardId); }   // 重练卡稍后再次出现，不重复计入已完成张数
-  else r.done += 1;
-  toast('间隔 ' + res.from + ' → ' + res.to + ' · ' + res.nextLabel, f === 'good');
-  r.idx += 1;
-  /* 工单08：每次切换卡片（含重练卡）都重置翻面状态——新卡先只显示题面 */
-  r.flipped = false;
-  if (r.idx >= r.queue.length) { r.finished = true; clearReviewRound(); }
-  else saveReviewRound();
-  render();
+  const r=S.review;
+  if(r.busy||!r.flipped||r.finished||!r.queue[r.idx])return;
+  r.busy=true;
+  const id=r.queue[r.idx];
+  const controls=document.querySelectorAll('[data-act="feedback"]');
+  controls.forEach(b=>b.disabled=true);
+  try{
+    const res=await api.reviewFeedback(id,f,{practice:r.practice,elapsedMs:Date.now()-r.startedAt,expectedReviews:r.expectedReviews});
+    if(S.review!==r)return;
+    r.answers++;
+    if(f==='forgot'){r.forgot++;r.queue.push(id);}else r.done++;
+    r.idx++;r.flipped=false;r.resumed=false;
+    if(r.idx>=r.queue.length){r.finished=true;clearReviewRound();}else saveReviewRound();
+    toast(res.reason||res.nextLabel,true);
+  }catch(err){
+    toast(err.message||'本次评分未保存',false);
+    if(!DB.storageError){r.flipped=false;r.currentId=null;}
+  }finally{
+    r.busy=false;controls.forEach(b=>b.disabled=false);render();
+  }
 }
 
 /* ---------------- 卡片详情弹窗 ---------------- */
@@ -1617,9 +1518,10 @@ function renderCardModalBody(edit) {
       '<span class="meta">' + ic('clock') + ' 已复习 ' + c.reviews + ' 次 · 创建于 ' + esc(c.createdAt) + '</span></div>' +
     '<h3 class="cm-title">' + esc(c.title) + '</h3>' +
     '<ol class="pts">' + c.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
-    (c.excerpt ? '<blockquote>' + esc(c.excerpt) + excerptTag(c) + '</blockquote>' : '') +
+    (c.excerpt && !c.points.includes(c.excerpt) ? '<blockquote>' + esc(c.excerpt) + excerptTag(c) + '</blockquote>' : '') +
     '<div class="ktag">' + c.tags.map(t => '<span class="chip mute">' + esc(t) + '</span>').join('') + '</div>' +
     '<div class="cm-source"><button class="link-btn" data-act="cardTrace">' + (c.sourceUrl ? ic('link') + esc(c.sourceUrl.replace(/^https?:\/\//, '').split('/')[0]) : ic('filetext') + esc(c.sourceName)) + ' · 原文溯源</button></div>' +
+    placeSelect(c,false) + (c.scheduleReason?'<p class="hint-line">'+esc(c.scheduleReason)+'</p>':'') +
     '<div class="export-box">' +
       '<span class="export-box-left">' + ic('copy') + '导出到笔记或分享给他人</span>' +
       '<div class="export-box-actions">' +
@@ -1718,8 +1620,8 @@ function openDataModal() {
         '<button class="btn sm" data-act="dataImportPick">' + ic('upload') + '导入备份</button>' +
       '</div>' +
       '<div class="data-item">' +
-        '<div class="data-item-info"><b>重置为初始演示数据</b><span>清空当前浏览器内的改动，恢复到内置的初始示例集</span></div>' +
-        '<button class="btn sm danger" data-act="dataReset">' + ic('rotl') + '重置数据</button>' +
+        '<div class="data-item-info"><b>添加或更新示例卡</b><span>保留个人内容，加载课堂学习示例</span></div>' +
+        '<button class="btn sm danger" data-act="dataReset">' + ic('rotl') + '载入示例</button>' +
       '</div>' +
     '</div>' +
     '<div class="modal-foot"><button class="btn ghost" data-act="overlayClose">完成</button></div>'
@@ -1750,8 +1652,10 @@ function handleBackupImportSelect(inputEl) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
+      if(!confirm('导入会替换本机收藏和学习记录。已导出当前备份并确定继续吗？'))return;
       const res = DB.importJSON(String(reader.result || ''));
       S.review = { queue: [], idx: 0, flipped: false, total: 0, answers: 0, done: 0, forgot: 0, finished: false, practice: false };
+      restoreReviewRound();
       closeOverlay();
       render();
       toast('成功恢复 ' + res.captures + ' 条收藏与 ' + res.cards + ' 张知识卡片', true);
@@ -1764,16 +1668,11 @@ function handleBackupImportSelect(inputEl) {
 function resetSeedFlow(el) {
   if (!S.resetArmed) {
     S.resetArmed = true;
-    if (el) { el.classList.add('armed'); el.textContent = '再次点击确认重置'; }
+    if (el) { el.classList.add('armed'); el.textContent = '再次点击确认'; }
     return;
   }
-  DB.resetToSeed();
-  S.resetArmed = false;
-  S.review = { queue: [], idx: 0, flipped: false, total: 0, answers: 0, done: 0, forgot: 0, finished: false, practice: false };
-  tbReset();
-  closeOverlay();
-  render();
-  toast('已恢复为初始演示数据', true);
+  S.resetArmed=false;
+  loadExamples(false);
 }
 
 /* ---------------- 弹窗容器 ---------------- */
@@ -1805,10 +1704,10 @@ function render() {
   lastRoute = S.route;
   const app = $('#app');
   const draft = (S.route === 'home' && document.querySelector('#heroInput'))
-    ? { v: document.querySelector('#heroInput').value, focused: document.activeElement === document.querySelector('#heroInput') }
+    ? { goal:$('#heroGoal')?.value,v: document.querySelector('#heroInput').value, focused: document.activeElement === document.querySelector('#heroInput') }
     : null;
   const v = {
-    home: renderHome, inbox: renderInbox, confirm: renderConfirm, library: renderLibrary,
+    home: renderHome, insights:renderInsights, inbox: renderInbox, confirm: renderConfirm, library: renderLibrary,
     review: renderReview, palace: renderPalace, lab: renderLab, report: renderReport,
     toolbox: renderToolbox
   }[S.route];
@@ -1821,14 +1720,14 @@ function render() {
     if (b) { b.disabled = true; b.classList.add('busy'); }
   }
   if (draft) {
+    if($('#heroGoal'))$('#heroGoal').value=draft.goal||'';
     const ta = document.querySelector('#heroInput');
     if (ta && draft.v) { ta.value = draft.v; autoResizeHero(ta); updateHeroHint(); if (draft.focused) ta.focus(); }
   }
   if (S.route === 'library') renderLibGrid();
   if (S.route === 'inbox') renderInboxList();
   /* hero 打字机引导：仅主页且输入为空时循环 */
-  if (S.route === 'home') setTimeout(startHeroTyper, 500);
-  else stopHeroTyper();
+  if(S.route==='home'){applyMode();updateHeroHint();}
 }
 
 /* 分析步进的局部刷新：只更新对应卡片上的步骤条，不重建整个视图 */
@@ -1998,6 +1897,7 @@ function tbResultHTML(content) {
   return out;
 }
 
+function aiNotice(){return '<p class="needs-ai" '+(capabilities.aiAvailable?'hidden':'')+'>此功能需要接通 AI 服务。未配置模型时，仍可在主页使用原文摘读和复习。</p>';}
 function renderToolbox() {
   const tool = tbToolById(S.reportId);
   if (tool) return renderToolboxTool(tool);
@@ -2009,7 +1909,7 @@ function renderToolbox() {
       '<span class="tb-go">' + (t.mode === 'chat' ? '开始对话 ' : '开始填空 ') + ic('chevr') + '</span>' +
     '</button>'
   ).join('');
-  return shell('工具箱',
+  return shell('工具箱',aiNotice()+
     '<div class="toolbox"><div class="tb-intro reveal">' +
       '<h2>' + ic('book') + '12 个把问题问透的方法</h2>' + TB_INTRO + TB_SRC_LINE +
     '</div><div class="tb-grid">' + cards + '</div></div>');
@@ -2205,7 +2105,7 @@ async function tbChatExtractCardFlow(el) {
       '<div class="report-card">' +
         '<h3>' + esc(card.title) + '</h3>' +
         '<ol class="pts">' + card.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
-        (card.excerpt ? '<blockquote>' + esc(card.excerpt) + '</blockquote>' : '') +
+        (card.excerpt && !card.points.includes(card.excerpt) ? '<blockquote>' + esc(card.excerpt) + '</blockquote>' : '') +
       '</div>' +
       '<div class="row-actions" style="margin-top:14px">' +
         '<button class="btn primary" data-act="goReview">' + ic('calcheck') + '开始今日复习</button>' +
@@ -2236,7 +2136,7 @@ function tbSaveCardFlow() {
     createdAt: '刚刚'
   };
   DB.cards.unshift(card);
-  DB.save();
+  DB.commit({ card });
   S.tb.cardJson = null;
   toast('卡片已生成 · 进入今日复习', true);
   render();
@@ -2277,7 +2177,7 @@ async function deepDiveRunFlow(mode, capId, el) {
       '<div class="report-card">' +
         '<h3>' + esc(card.title) + '</h3>' +
         '<ol class="pts">' + card.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
-        (card.excerpt ? '<blockquote>' + esc(card.excerpt) + '</blockquote>' : '') +
+        (card.excerpt && !card.points.includes(card.excerpt) ? '<blockquote>' + esc(card.excerpt) + '</blockquote>' : '') +
       '</div>' +
       '<div class="row-actions" style="margin-top:14px">' +
         '<button class="btn primary" data-act="goReview">' + ic('calcheck') + '开始今日复习</button>' +
@@ -2368,3 +2268,7 @@ document.addEventListener('keydown', e => {
   if (r.id) tbTryRestoreChatDraft(r.id);
   render();
 })();
+
+refreshCapabilities();
+checkAlerts();
+setInterval(()=>{if(DB.refreshDueSchedule()&&S.route==='home')render();checkAlerts();},60000);

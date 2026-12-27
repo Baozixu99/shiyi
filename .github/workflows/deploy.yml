@@ -1,37 +1,57 @@
-name: Check & Deploy
+name: Check ShiYi
 
 on:
   push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      - name: 语法检查
+      - name: 前端、服务与工具语法
         run: |
-          for f in app/*.js server/server.js server/public/*.js; do
-            node --check "$f" || exit 1
+          for f in app/*.js server/*.js server/public/*.js; do
+            node --check "$f"
           done
-          echo "syntax ok"
+          python -m py_compile tools/*.py
 
-      - name: 密钥泄漏扫描
+      - name: 离线回归
         run: |
-          if grep -rIn "sk-ws-H\." app server tools docs README.md 2>/dev/null; then
+          node --test tests/*.test.js
+          python -B -m unittest discover -s tests -p test_pilot.py
+
+      - name: 静态副本与发布包一致性
+        run: |
+          diff -qr app server/public
+          sh server/build.sh
+          diff -qr app server/dist/public
+          node -e "require('./server/dist/server.js').createServer({env:{}})"
+          python tools/package-release.py
+          for bundle in shiyi-local shiyi-trae; do
+            unzip -q "build/$bundle.zip" -d "build/$bundle"
+            diff -qr app "build/$bundle/public"
+            node -e "require('./build/$bundle/server.js').createServer({env:{}})"
+          done
+
+      - name: 检查未误提交本地配置
+        run: |
+          if git ls-files | grep -Eq '(^|/)(secrets\.local\.json|exec-config\.json|feedback\.jsonl)$'; then
+            echo "::error::发现本地配置或反馈数据文件"
+            exit 1
+          fi
+          if git grep -Il 'sk-ws-H\.' -- app server tools docs README.md; then
             echo "::error::发现疑似模型密钥内容"
             exit 1
           fi
-          echo "no leaked keys"
 
       - name: 部署说明
-        run: |
-          echo "检查通过。部署由本机守护 tools/auto-deploy-watch.py 自动完成："
-          echo "Trae 部署服务端校验完整 IDE 会话上下文，runner 环境发出的请求会被拒绝(SERVICE_401)，"
-          echo "只有 Trae IDE 派生进程能通过认证，故部署守护常驻本机，轮询新提交后自动发布。"
+        run: echo "检查通过。此工作流不发布。发布需本机在 Trae 会话中另行启用 tools/auto-deploy-watch.py，且仅处理 main。"

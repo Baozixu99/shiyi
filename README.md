@@ -1,62 +1,50 @@
-# 拾忆（ShiYi）· 收藏 ≠ 掌握
+# 拾忆 · ShiYi
 
-一个「丢入内容 → AI 判定价值 → 沉淀记忆卡片 → 间隔复习」的个人知识工具。
-纯静态前端（vanilla JS）+ 零依赖 Node 服务（静态托管 + 加固 AI 通道）。
+**合上笔记，能把刚才读到的内容讲出来吗？**
 
-- **线上地址**：https://37ljkvjqby7ib89amxv.traesite.cn
-- **当前版本**：v1.6.3（版本历史见 `docs/拾忆-测试报告.html` 的 changelog）
+拾忆把一篇文章变成可回查原句的问题卡。学习者先提问题，核对出处，再尝试不看答案复述。卡片可以放进校园地图，按地点和到期日复习。
 
-## 目录结构
+这是 `competition/shuzhi-v2` 分支的 v2.0.0。早期版本曾部署在 [Trae 站点](https://37ljkvjqby7ib89amxv.traesite.cn)，该地址不代表已部署此分支。历史 PRD、测试报告与前两轮 QA 保留在 `docs/`，本分支以本页和自动化回归为准。
 
+## 两分钟体验
+
+1. 在仓库根目录用 Node.js 20 或更新版本运行 `node server/server.js`，打开 [本机首页](http://127.0.0.1:8000/)。无需 npm 依赖或模型密钥。仅本机使用时先设置环境变量 `SHIYI_HOST=127.0.0.1`。
+2. 选「试读一则课堂笔记」，点「提取原文卡」。打开「要点 1 · 第 3 段」，找到影响第二次成绩的两个因素。
+3. 进入「今日复习」，先在心里回答，再按空格翻面。按 1、2、3 分别表示忘记、模糊、记住。示例不会累计到个人学习记录。
+4. 在「记忆宫殿」把卡放到湖心桥，刷新后从地图进入本站复习或加练。
+5. 在「对比实验」点「逐条核对」，查看原句、无依据的 30% 和改写句。替换原文再试。校验在本机执行，不写入知识库。
+
+有 Python 3.9+ 时，可执行 `python tools/package-release.py`。将 `build/shiyi-offline.html` 单独发给试用者，下载后用桌面 Chrome 或 Edge 打开即可。单文件版只读本地输入，不请求网络。长期使用建议固定浏览器、端口和网址，并定期导出备份。
+
+## 阅读与校验
+
+| 功能 | 实现与边界 |
+| --- | --- |
+| 原文摘读 | 默认模式。按问题关键词重合度和因果提示挑选原句，最多三条。粘贴文本和文件在浏览器处理，网页由服务端读取。 |
+| AI 研读 | 服务端配置模型后由使用者主动选择。阅读建议和目标定位使用同一组选段，报告显示实际覆盖范围。模型异常时可重试或从原文制卡。 |
+| 长材料 | 粘贴或文件上限 120,000 个 UTF-16 代码单元，网页清洗后最多返回 30,000。模型选段正文上限 22,000，分段 JSON 还受 25,000 长度约束。超出时兼顾首尾、目标和分布，明确提示部分覆盖。 |
+| 引文与数值 | 引文须在指定原文段落内匹配才能跳转。核对数量、单位、范围及部分限定词，移除无法支持的数值要点。该规则不能识别所有改写、否定、因果错误或原文本身的错误。 |
+| 复习调度 | 可选固定间隔或按前两次反馈缩放 1、3、7、14、30 天的基准。忘记则本轮重排，模糊则次日再看。提前答对不会推迟正式到期日。规则透明可复现，尚未验证学习增益。 |
+| 校园漫游 | 图书馆、咖啡馆、湖心桥、实验室四个地点。按路线先复习到期卡，暂无到期卡可加练。地点是回忆线索。 |
+
+## 数据与试用
+
+- 收藏、原文、复习日志和轮次保存在当前浏览器的本地存储中。支持旧库迁移、示例独立移除、跨标签同步和失败提示。没有跨设备账号同步。提醒仅在页面打开、授权且浏览器支持时可用。
+- 「数据备份与管理」导出的 JSON **含原文与个人内容**，只用于本人迁移。恢复会替换当前数据，请先备份并核实文件来源。
+- 「学习记录」导出 7 天或 30 天汇总，排除示例。到期卡每日首次自评的“记住”比例不含加练。与 D7 闭卷得分分开报告。反馈自愿，默认仅下载，服务器不接收。
+- [试用手册与测题](docs/pilot.md)给出自愿参与、四种交叉顺序、盲评计分、缺失与撤回处理。[运行与发布](docs/pilot-server.md)说明 AI、匿名反馈、部署和回滚。不要把任何真实试用文件、密钥或执行配置放入仓库。
+
+## 工程与验收
+
+`app/` 是前端源码。服务端默认直接读取源码，部署副本在 `server/public/`。修改后同步两者，打包程序直接取源码。学习状态在 `mock.js`、`schedule.js`，阅读流程在 `api.js`、`evidence.js`、`prompts.js`，交互在 `app.js`、`study.js`。Node 服务提供网页读取、模型转发与可选的三项反馈接收。
+
+```sh
+node --test tests/*.test.js
+python -B -m unittest discover -s tests -p test_pilot.py
+python tools/package-release.py
+node tools/browser-smoke.cjs --portable
 ```
-├── app/                  # 前端源码（index.html / styles.css / mock.js / api.js / app.js / assets/）
-├── server/               # 部署服务（server.js 零依赖：静态托管 + /api/fetch + /api/llm；public/ 为 app 的构建拷贝）
-├── build/                # 部署打包暂存区（每次部署自动重建，勿手工改）
-├── docs/
-│   ├── 拾忆-PRD.html          # 产品需求文档
-│   ├── 拾忆-测试报告.html      # 测试报告 + 全量 changelog（每轮迭代更新）
-│   ├── 拾忆-V2报告预览.html    # 历史预览页
-│   ├── qa/第一轮交接包/        # 第一轮 QA 清单 + 截图证据（16 项工单）
-│   ├── qa/第二轮交接包/        # 第二轮复测清单 + 截图证据（R2-01~06）
-│   └── notes/                 # 排查记录（微信反爬诊断等）
-├── tools/
-│   ├── proxy.py               # 本地开发代理（静态 + /api 转发，备用）
-│   └── v4-debug.py            # 提示词调试脚本
-├── secrets.local.json          # ⚠️ 模型密钥（敏感：勿提交、勿外传、勿放入 app/）
-└── README.md
-```
 
-## 本地运行
+最后一条需要能从 Node 加载 Playwright，并已安装 Chrome。用 Playwright 自带浏览器时设置 `SHIYI_BROWSER=chromium`。测试仅使用独立浏览器上下文、回环地址和测试替身，不调用真实模型。覆盖断网单页、输入与引文定位、长文、双击、跨标签删除、断写、备份恢复、移动端、统计和漫游。
 
-方式一（推荐，与线上同构）：
-
-```powershell
-cd server
-$env:PORT='8745'
-$env:SHIYI_API_KEY='<secrets.local.json 中的 apiKey>'
-$env:SHIYI_MODEL='deepseek-v4.1-flash'
-$env:SHIYI_BASE_URL='<secrets.local.json 中的 baseUrl>'
-node server.js
-# 打开 http://localhost:8745
-```
-
-方式二（备用）：`python tools/proxy.py 8743`，改用 `server/public` 以外的源码目录时需自行同步静态文件。
-
-> 修改 `app/` 后需同步到 `server/public/` 再刷新页面（本地服务托管的是 public 拷贝）。
-
-## 部署
-
-打包暂存区 `build/`（server.js + package.json + build.sh + run.sh + exec-config.json + public/），
-通过 trae-deploy CLI 部署到 FunctionWeb 站点 `37ljkvjqby7ib89amxv`（site-id）。
-密钥经 exec-config 的 runtime.environment 注入，绝不进入前端代码。
-
-## 数据与持久化
-
-- 用户数据存于浏览器 `localStorage`（`shiyi-db-v1`：收藏/卡片/ID 计数器；`shiyi-review-v1`：复习轮次）。
-- 多标签并发写入按条目合并（见 mock.js 的 reconcile），ID 计数器全局同步。
-- 服务端不落盘、无账号体系。
-
-## 测试与回归
-
-每轮迭代的验收标准、样本材料与截图证据见 `docs/qa/`；整体回归口径与版本历史见 `docs/拾忆-测试报告.html`。
-实验室页（导航「对比实验」）右下显示当前构建号，用于对应每次发布。
+发布目录包含 `shiyi-local.zip` 和 `shiyi-trae.zip`，不含密钥。默认 CI 运行检查，不会把新分支自动发布到生产。校园插图由 AI 辅助生成，课堂材料与内置卡片用于演示。

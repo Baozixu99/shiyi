@@ -1,12 +1,11 @@
 /* ============================================================
- * 拾忆 · 高保真原型 — mock.js
- * 单一数据源（DB）。所有视图从 DB 读取，禁止散落硬编码。
+ * 拾忆 · 浏览器数据仓库和首次体验示例
  * 实体：Capture（收藏内容）→ Card（知识卡片）→ 复习计划（内嵌于 Card.stage）
  * Capture.status: processing 处理中 | analyzed 已转化 | awaiting 待确认
  *                 | failed 待重试 | restricted 抓取受限 | dropped 已丢弃
  * Card.status:    learning 学习中 | mastered 已巩固 | archived 已归档
- * Card.stage:     0..5 对应艾宾浩斯间隔 D0/1/3/7/14/30；6 = 已巩固
- * 共享规则 R1（唯一权威定义，见 PRD）：忘记→回 D0；模糊→保持；记住→下一间隔
+ * Card.stage:     0..5 对应基础间隔 D0/1/3/7/14/30，6 = 已巩固
+ * 实际到期日保存在 dueAt，调度规则见 schedule.js。
  * ============================================================ */
 
 const STAGE_LABELS = ['D0 · 今天', 'D1 · 明天', 'D3', 'D7', 'D14', 'D30'];
@@ -14,20 +13,25 @@ const STAGE_SHORT  = ['D0', 'D1', 'D3', 'D7', 'D14', 'D30'];
 const STAGE_DAYS   = [0, 1, 3, 7, 14, 30];
 const DAY_MS       = 86400000;
 
-function startOfTodayMs() {
+function startOfTodayMs(offsetDays = 0) {
   const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  // 按当地日历加天，跨夏令时时一天不一定有 24 小时。
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays).getTime();
 }
 function dateKeyFromOffset(offsetDays) {
-  const d = new Date(startOfTodayMs() + (offsetDays || 0) * DAY_MS);
+  const d = new Date(startOfTodayMs(offsetDays || 0));
   const pad = n => (n < 10 ? '0' + n : '' + n);
   return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
 }
 
+const STORE_KEY = 'shiyi-db-v2'; // 沿用原键，旧版用户无需重新导入
+const SEED_VERSION = 3;
+
 function seedDB() {
-return {
-  meta: { idSeq: 100, seedVersion: SEED_VERSION },
-  profile: { name: '阿拾', streakDays: 12 },
+const data = {
+  meta: { idSeq: 100, seedVersion: SEED_VERSION, scheduleMode: 'adaptive' },
+  profile: { name: '阿拾', streakDays: 0, lastStudyDate: null },
+  reviewLog: [],
 
   /* ---------------- 收藏内容 ---------------- */
   captures: [
@@ -185,7 +189,7 @@ return {
       excerpt: '两次握手的缺陷：服务端无法确认「自己发的包对方收到了」。',
       sourceName: '面试八股文合集', sourceUrl: null,
       tags: ['网络', '后端'], status: 'learning', stage: 4,
-      reviews: 4, due: false, dueAt: startOfTodayMs() + DAY_MS, nextLabel: '明天到期', shared: false, cover: null,
+      reviews: 4, due: false, dueAt: startOfTodayMs(1), nextLabel: '明天到期', shared: false, cover: null,
       createdAt: '5 天前'
     },
     {
@@ -245,7 +249,7 @@ return {
       excerpt: '复利的前半段是「看不到的」，这正是它被低估的原因。',
       sourceName: '思维模型集', sourceUrl: null,
       tags: ['思维模型'], status: 'learning', stage: 5,
-      reviews: 5, due: false, dueAt: startOfTodayMs() + 3 * DAY_MS, nextLabel: '3 天后到期', shared: false, cover: null,
+      reviews: 5, due: false, dueAt: startOfTodayMs(3), nextLabel: '3 天后到期', shared: false, cover: null,
       createdAt: '2 周前'
     },
     {
@@ -305,205 +309,376 @@ return {
     }
   }
 };
+for (const row of [...data.captures, ...data.cards]) row.demo = true;
+return data;
 }
 
-/* ---------------- 持久化（工单01）----------------
- * localStorage 单一存档：captures / cards / profile / ID 计数器全部随存档恢复。
- * 仅在没有任何存档（新用户）时初始化演示种子；已有记录则原样载入。
- * v1.7.0：种子收藏补齐演示正文（blocks/raw），存档 key 升 v2（旧存档为无正文种子，作废重播）。
- * 任何 DB 变更后调用 DB.save() 落盘（api.js 各写操作与 app.js 编辑流程均会触发）。 */
-const STORE_KEY = 'shiyi-db-v2';
-const SEED_VERSION = 2;
-function persistDB(d) { try { localStorage.setItem(STORE_KEY, JSON.stringify(d)); } catch (e) {} }
-function readRaw() {
-  try { const raw = localStorage.getItem(STORE_KEY); return raw ? JSON.parse(raw) : null; }
-  catch (e) { return null; }
-}
-function loadDB() {
-  const d = readRaw();
-  if (d && Array.isArray(d.captures) && Array.isArray(d.cards) && d.canned) {
-    if (!d.meta || typeof d.meta.idSeq !== 'number') d.meta = { idSeq: 100 };
-    if (!d.profile) d.profile = { name: '阿拾', streakDays: 12 };
+/* 新用户从空白档案开始，示例由用户主动载入。演示标记独立于 realAI，离线创建的笔记也属于个人内容。 */
+const DB = (() => {
+  const ROUND = 'shiyi-review-v1';
+  const CHATS = 'shiyi-tb-chat-v1';
+  const seed = seedDB();
+  const json = JSON.stringify;
+  const clone = value => JSON.parse(json(value));
+  const indexed = items => new Map(items.map(x => [x.id, x]));
+  function emptyData() {
+    return { profile: { ...seed.profile }, meta: { ...seed.meta }, cards: [], captures: [], reviewLog: [] };
+  }
+  const sampleCaps = indexed(seed.captures);
+  const sampleCards = indexed(seed.cards);
+  const db = { storageError: '' };
+  let baseline = null;
+  let blocked = false;
+  let unsavedInitial = null;
+
+  function storageFailure(error) {
+    db.storageError = blocked
+      ? '原存档无法读取，已暂停覆盖。请检查浏览器存储权限或从备份恢复。'
+      : '本地保存失败，修改可能在刷新后丢失。请立即导出备份，检查存储空间和浏览器权限。';
+    if (typeof CustomEvent === 'function' && window.dispatchEvent) {
+      window.dispatchEvent(new CustomEvent('shiyi-storage-error', { detail: db.storageError }));
+    }
+    return new Error(db.storageError, { cause: error });
+  }
+  db.noteStorageFailure = storageFailure;
+
+  function nonce() {
+    if (globalThis.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+  }
+  // 序号只用于排序提示，唯一性不依赖两个标签对 localStorage 做原子自增。
+  db.nextId = function (prefix) {
+    this.meta.idSeq += 1;
+    return prefix + '-' + this.meta.idSeq + '-' + nonce();
+  };
+
+  function markOwnership(data) {
+    const demoCaps = new Set();
+    for (const c of data.captures) {
+      const original = sampleCaps.get(c.id);
+      if (c.demo == null) c.demo = !!original && original.title === c.title;
+      if (c.replenished || (original && c.raw && c.raw !== original.raw)) c.demo = false;
+      if (c.demo) demoCaps.add(c.id);
+    }
+    for (const c of data.cards) {
+      const original = sampleCards.get(c.id);
+      if (c.demo == null) c.demo = !!original || demoCaps.has(c.captureId);
+      // 用户改写过的内置笔记属于个人内容，移除示例时不可删除。
+      if (c.demo && (c.memo || (original && ['title', 'points', 'tags', 'excerpt'].some(k => json(c[k]) !== json(original[k]))))) {
+        c.demo = false;
+      }
+    }
+  }
+
+  function normalize(src) {
+    const invalid = name => { throw new Error('备份格式无效，请检查' + name); };
+    if (!src || !Array.isArray(src.captures) || !Array.isArray(src.cards)) invalid('收藏和卡片列表');
+    const rows = { captures: src.captures, cards: src.cards, reviewLog: src.reviewLog ?? [] };
+    const validId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
+    const strings = a => Array.isArray(a) && a.every(x => typeof x === 'string');
+    for (const [key, list] of Object.entries(rows)) {
+      const seen = new Set();
+      if (!Array.isArray(list)) invalid(key);
+      for (const row of list) {
+        if (!row || !validId(row.id) || seen.has(row.id)) invalid(key + ' 的编号或重复项');
+        seen.add(row.id);
+        if (key === 'reviewLog') {
+          if (!validId(row.cardId) || !['good','vague','forgot'].includes(row.feedback) ||
+              !Number.isFinite(row.at) || !/^\d{4}-\d{2}-\d{2}$/.test(row.date)) invalid('复习记录');
+          continue;
+        }
+        if (typeof row.title !== 'string' || (row.sourceUrl && !/^https?:\/\//i.test(row.sourceUrl))) invalid('标题或来源链接');
+        if (key === 'cards') {
+          if (!['learning','mastered','archived'].includes(row.status) || !strings(row.points) ||
+              !strings(row.tags) || !Number.isInteger(row.stage) || row.stage < 0 || row.stage > 6) invalid('知识卡片');
+          if (row.status === 'mastered') row.stage = 6;
+          if (row.stage === 6 && row.status === 'learning') row.status = 'mastered';
+          if (!Number.isSafeInteger(row.reviews) || row.reviews < 0) row.reviews = 0;
+        } else if (row.blocks != null && (!Array.isArray(row.blocks) ||
+                   row.blocks.some(b => !b || !validId(b.id) || typeof b.text !== 'string'))) invalid('原文快照');
+      }
+    }
+    const meta = { ...src.meta, seedVersion: SEED_VERSION };
+    if (!Number.isSafeInteger(meta.idSeq) || meta.idSeq < 0) meta.idSeq = 100;
+    if (!['fixed','adaptive'].includes(meta.scheduleMode)) {
+      // 旧用户延续原来的固定间隔，切换模式只会影响下次作答。
+      meta.scheduleMode = 'fixed';
+    }
+    const profile = { ...src.profile };
+    if (typeof profile.name !== 'string') profile.name = '阿拾';
+    const d = { ...rows, profile, meta };
+    markOwnership(d);
     return d;
   }
-  const seed = seedDB();
-  persistDB(seed);
-  return seed;
-}
 
-const DB = loadDB();
+  function payload() {
+    const { profile, meta, cards, captures, reviewLog } = db;
+    return { profile, meta, cards, captures, reviewLog };
+  }
 
-/* ---------------- R2-01：多标签并发写入合并 ----------------
- * 旧实现整库 last-writer-wins：两个标签都开着首页时，后保存的标签会用
- * 自己的旧快照覆盖另一标签刚写入的收藏/卡片（QA 第二轮 P0）。
- * 现在每次保存前先与存储做按条目合并：
- *   · 本标签改过的条目 → 用本标签版本
- *   · 本标签没动、但存储里被别的标签改过的条目 → 用存储版本（评分不丢）
- *   · 快照里有、内存里没有的条目 → 本标签已删除 → 保持删除
- *   · 只有存储里有的新条目 → 其他标签新建 → 并入
- * ID 计数器始终取全局最大值，两个标签不会分出同一个 ID。 */
-DB._snapC = {}; DB._snapK = {};
-(function initSnap() {
-  DB.captures.forEach(x => { DB._snapC[x.id] = JSON.stringify(x); });
-  DB.cards.forEach(x => { DB._snapK[x.id] = JSON.stringify(x); });
-})();
-function reconcile(stored) {
-  if (!stored || !Array.isArray(stored.captures) || !Array.isArray(stored.cards)) return false;
-  let changed = false;
-  const mergeCol = (memArr, storedArr, snap) => {
-    const memById = {}; memArr.forEach(x => { memById[x.id] = x; });
-    const finalById = {}; const out = [];
-    storedArr.forEach(s => {
-      const m = memById[s.id];
-      if (m) {
-        const iChanged = snap[m.id] !== JSON.stringify(m);
-        const sChanged = snap[m.id] !== JSON.stringify(s);
-        finalById[s.id] = (iChanged || !sChanged) ? m : s;
-      } else {
-        finalById[s.id] = snap[s.id] ? null : s;
+  // 仅根据确有记录的个人学习日期计算连续天数。旧版预置的连续天数不作历史证据。
+  function updateStreak() {
+    const dates = new Set(db.reviewLog.filter(e => !e.demo).map(e => e.date));
+    const offset = dates.has(dateKeyFromOffset(0)) ? 0 : -1;
+    let n = 0;
+    while (dates.has(dateKeyFromOffset(offset - n))) n++;
+    db.profile.streakDays = n;
+    db.profile.lastStudyDate = n ? dateKeyFromOffset(offset) : null;
+  }
+  db.recordStudyDay = updateStreak;
+
+  function load() {
+    let data;
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      const old = raw == null ? localStorage.getItem('shiyi-db-v1') : null;
+      data = raw == null && old == null ? emptyData() : normalize(JSON.parse(raw ?? old));
+      baseline = raw;
+    } catch (e) {
+      // 即使 JSON 损坏也绝不以示例覆盖原件。
+      blocked = true;
+      storageFailure(e);
+      data = emptyData();
+    }
+    Object.assign(db, data);
+    updateStreak();
+    if (!blocked && (baseline == null || JSON.parse(baseline).meta?.seedVersion !== SEED_VERSION)) {
+      try {
+        const raw = json(payload());
+        localStorage.setItem(STORE_KEY, raw);
+        baseline = raw;
+      } catch (e) { unsavedInitial = json(payload()); storageFailure(e); }
+    }
+  }
+  load();
+
+  // 三方合并：以最后一次读到的磁盘版本为基线。任一方已删除的旧 ID 都不能再被旧标签写回。
+  // 保留本地对象引用，避免异步分析完成时把结果写到已从数组中换掉的对象上。
+  function mergeRows(previous, local, remote) {
+    const base = indexed(previous);
+    const disk = indexed(remote);
+    const result = [];
+    for (const row of local) {
+      const before = base.get(row.id);
+      const other = disk.get(row.id);
+      disk.delete(row.id);
+      if (!other && before) continue;
+      if (other && before && json(other) !== json(before)) {
+        for (const field of new Set([...Object.keys(before), ...Object.keys(other)])) {
+          if (json(row[field]) !== json(before[field])) continue;
+          if (Object.hasOwn(other, field)) row[field] = other[field];
+          else delete row[field];
+        }
       }
-    });
-    memArr.forEach(m => { if (!finalById.hasOwnProperty(m.id)) finalById[m.id] = m; });
-    memArr.forEach(m => { const v = finalById[m.id]; if (v) out.push(v); });
-    storedArr.forEach(s => { const v = finalById[s.id]; if (v && !memById[s.id]) out.push(v); });
-    out.forEach(x => { snap[x.id] = JSON.stringify(x); });
-    Object.keys(finalById).forEach(id => {
-      if (!finalById[id]) delete snap[id];
-    });
-    if (out.length !== memArr.length || out.some((x, i) => memArr[i] !== x)) changed = true;
-    return out;
+      result.push(row);
+    }
+    for (const row of disk.values()) if (!base.has(row.id)) result.push(row);
+    return result;
+  }
+
+  db.sync = function () {
+    if (blocked) return false;
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (raw === baseline) return false;
+      if (raw == null) {
+        blocked = true; // 另一标签清空了整库，不允许旧页自动重建。
+        throw new Error('存档已移除，请刷新');
+      }
+      const remote = normalize(JSON.parse(raw));
+      const old = baseline ? JSON.parse(baseline) : { meta: {}, cards: [], captures: [], reviewLog: [] };
+      if (old.meta.datasetId !== remote.meta.datasetId) {
+        // 另一标签刚执行了明确的备份恢复。
+        Object.assign(db, remote);
+      } else {
+        for (const key of ['cards','captures','reviewLog']) db[key] = mergeRows(old[key] || [], db[key], remote[key]);
+        db.reviewLog.sort((a,b) => a.at - b.at);
+        const pending = Math.max(0, db.meta.idSeq - (old.meta.idSeq || 100));
+        db.meta.idSeq = Math.max(db.meta.idSeq, remote.meta.idSeq + pending);
+        if (old.meta.scheduleMode === db.meta.scheduleMode) db.meta.scheduleMode = remote.meta.scheduleMode;
+        if (old.profile?.name === db.profile.name) db.profile.name = remote.profile.name;
+      }
+      baseline = raw;
+      updateStreak();
+      return true;
+    } catch (e) {
+      blocked = true;
+      storageFailure(e);
+      return false;
+    }
   };
-  const nc = mergeCol(DB.captures, stored.captures, DB._snapC);
-  const nk = mergeCol(DB.cards, stored.cards, DB._snapK);
-  if (stored.meta && typeof stored.meta.idSeq === 'number' && stored.meta.idSeq > DB.meta.idSeq) {
-    DB.meta.idSeq = stored.meta.idSeq; changed = true;
-  }
-  if (changed) { DB.captures = nc; DB.cards = nk; }
-  return changed;
-}
-DB.save = function () {
-  let stored = null;
-  try { const raw = localStorage.getItem(STORE_KEY); if (raw) stored = JSON.parse(raw); } catch (e) {}
-  reconcile(stored);
-  persistDB({ profile: DB.profile, captures: DB.captures, cards: DB.cards, canned: DB.canned, meta: DB.meta });
-};
-window.addEventListener('storage', function (e) {
-  if (e.key !== STORE_KEY || !e.newValue) return;
-  let stored = null; try { stored = JSON.parse(e.newValue); } catch (err) { return; }
-  if (reconcile(stored) && typeof render === 'function') { try { render(); } catch (err) {} }
-});
 
-/* 供 app.js / api.js 使用的公共查询与真实日期调度 */
-DB.refreshDueSchedule = function () {
-  const todayMs = startOfTodayMs();
-  let mutated = false;
-  (this.cards || []).forEach(c => {
-    if (c.status !== 'learning' || c.stage > 5) return;
-    if (typeof c.dueAt === 'number') {
-      if (todayMs >= c.dueAt || Date.now() >= c.dueAt) {
-        if (!c.due || c.nextLabel !== '今日到期') {
-          c.due = true;
-          c.nextLabel = '今日到期';
-          mutated = true;
-        }
+  db.save = function () {
+    this.sync();
+    markOwnership(db);
+    if (blocked) return false;
+    try {
+      const raw = json(payload());
+      localStorage.setItem(STORE_KEY, raw);
+      baseline = raw;
+      db.storageError = '';
+      return true;
+    } catch (e) {
+      storageFailure(e);
+      return false;
+    }
+  };
+
+  // 只回滚本次修改的行。以 save 合并后的磁盘基线为准，保留其他标签的新数据、
+  // 正在异步分析的对象引用，以及首次迁移因空间不足而尚未写入的旧库内容。
+  db.commit = function ({ card, cap, deleting = false }) {
+    if (db.save()) {
+      if ((card && !deleting && !db.cards.includes(card)) || (cap && !db.captures.includes(cap))) {
+        throw new Error('内容已在其他页面变化，请刷新后重试');
+      }
+      return;
+    }
+    const saved = normalize(JSON.parse(baseline || unsavedInitial || json(emptyData())));
+    function undo(key, row) {
+      if (!row) return;
+      const i = saved[key].findIndex(x => x.id === row.id);
+      const j = db[key].findIndex(x => x.id === row.id);
+      if (i < 0) {
+        if (j >= 0) db[key].splice(j, 1);
       } else {
-        const days = Math.max(1, Math.ceil((c.dueAt - todayMs) / DAY_MS));
-        const lbl = days === 1 ? '明天到期' : days + ' 天后到期';
-        if (c.due || c.nextLabel !== lbl) {
-          c.due = false;
-          c.nextLabel = lbl;
-          mutated = true;
-        }
+        const prior = saved[key][i];
+        const target = j >= 0 ? db[key][j] : row;
+        for (const field of Object.keys(target)) if (!Object.hasOwn(prior, field)) delete target[field];
+        Object.assign(target, prior);
+        if (j < 0) db[key].splice(i, 0, target);
       }
     }
-  });
-  return mutated;
-};
+    undo('cards', card);
+    undo('captures', cap);
+    db.refreshDueSchedule();
+    const error = new Error(db.storageError || '本地保存失败，请检查浏览器存储空间');
+    error.name = 'StorageWriteError';
+    throw error;
+  };
 
-/* 记录今日真实复习行为，按自然日维护连续学习天数 */
-DB.recordStudyDay = function () {
-  if (!this.profile) this.profile = { name: '阿拾', streakDays: 1, lastStudyDate: null };
-  const today = dateKeyFromOffset(0);
-  const yesterday = dateKeyFromOffset(-1);
-  if (this.profile.lastStudyDate === today) return;
-  if (!this.profile.lastStudyDate) {
-    /* 首次在种子档案上完成复习：锁定今日并保持已有连续天数不掉档 */
-    this.profile.streakDays = Math.max(1, Number(this.profile.streakDays) || 1);
-  } else if (this.profile.lastStudyDate === yesterday) {
-    this.profile.streakDays = (Number(this.profile.streakDays) || 0) + 1;
-  } else {
-    this.profile.streakDays = 1;
-  }
-  this.profile.lastStudyDate = today;
-};
-
-/* 本地备份导出 / 导入 / 重置初始演示数据 */
-DB.exportJSON = function () {
-  return JSON.stringify({
-    app: 'shiyi',
-    version: SEED_VERSION,
-    exportedAt: new Date().toISOString(),
-    data: {
-      profile: this.profile,
-      captures: this.captures,
-      cards: this.cards,
-      meta: this.meta
+  db.refreshDueSchedule = function () {
+    const today = startOfTodayMs();
+    let changed = false;
+    for (const c of db.cards) {
+      if (c.status !== 'learning' || c.stage > 5) continue;
+      const due = !Number.isFinite(c.dueAt) || Date.now() >= c.dueAt;
+      const days = due ? 0 : Math.max(1, Math.round((c.dueAt - today) / DAY_MS));
+      const label = due ? '今日到期' : days === 1 ? '明天到期' : days + ' 天后到期';
+      if (c.due !== due || c.nextLabel !== label) {
+        c.due = due;
+        c.nextLabel = label;
+        changed = true;
+      }
     }
-  }, null, 2);
-};
+    return changed;
+  };
+  db.dueCards = function () {
+    db.refreshDueSchedule();
+    return db.cards.filter(c => c.status === 'learning' && c.stage <= 5 && c.due);
+  };
+  db.pendingCaptures = () => db.captures.filter(c => c.status === 'awaiting');
+  db.cardById = id => db.cards.find(c => c.id === id);
+  db.captureById = id => db.captures.find(c => c.id === id);
+  db.hasDemo = () => db.cards.some(c => c.demo) || db.captures.some(c => c.demo);
 
-DB.importJSON = function (rawText) {
-  const parsed = JSON.parse(rawText);
-  const src = (parsed && parsed.data && Array.isArray(parsed.data.captures)) ? parsed.data : parsed;
-  if (!src || !Array.isArray(src.captures) || !Array.isArray(src.cards)) {
-    throw new Error('备份文件格式无效：缺少 captures 或 cards 数组');
+  function readSidecar(key) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); }
+    catch (e) { storageFailure(e); return null; }
   }
-  this.profile = (src.profile && typeof src.profile === 'object') ? src.profile : { name: '阿拾', streakDays: 1 };
-  this.captures = src.captures;
-  this.cards = src.cards;
-  this.meta = (src.meta && typeof src.meta.idSeq === 'number') ? src.meta : { idSeq: 200, seedVersion: SEED_VERSION };
-  this._snapC = {};
-  this._snapK = {};
-  this.captures.forEach(x => { this._snapC[x.id] = JSON.stringify(x); });
-  this.cards.forEach(x => { this._snapK[x.id] = JSON.stringify(x); });
-  this.refreshDueSchedule();
-  persistDB({ profile: this.profile, captures: this.captures, cards: this.cards, canned: this.canned, meta: this.meta });
-  try { localStorage.removeItem('shiyi-review-v1'); } catch (e) {}
-  return { captures: this.captures.length, cards: this.cards.length };
-};
 
-DB.resetToSeed = function () {
-  const seed = seedDB();
-  this.profile = seed.profile;
-  this.captures = seed.captures;
-  this.cards = seed.cards;
-  this.canned = seed.canned;
-  this.meta = seed.meta;
-  this._snapC = {};
-  this._snapK = {};
-  this.captures.forEach(x => { this._snapC[x.id] = JSON.stringify(x); });
-  this.cards.forEach(x => { this._snapK[x.id] = JSON.stringify(x); });
-  persistDB(seed);
-  try {
-    localStorage.removeItem('shiyi-review-v1');
-    localStorage.removeItem('shiyi-tb-chat-v1');
-  } catch (e) {}
-};
+  db.exportJSON = function () {
+    db.sync();
+    return JSON.stringify({
+      app: 'shiyi', version: SEED_VERSION, exportedAt: new Date().toISOString(),
+      data: { ...payload(), reviewRound: readSidecar(ROUND), chatDrafts: readSidecar(CHATS) }
+    }, null, 2);
+  };
 
-DB.refreshDueSchedule();
-window.addEventListener('focus', function () {
-  if (DB.refreshDueSchedule()) {
-    DB.save();
-    if (typeof render === 'function') { try { render(); } catch (e) {} }
+  // 先验证，再写入辅助数据，最后提交主库。失败时恢复原辅助数据，主库和内存不变。
+  function replace(data, sidecars) {
+    const saved = new Map();
+    const raw = json(data);
+    try {
+      for (const [key, value] of sidecars) {
+        saved.set(key, localStorage.getItem(key));
+        if (value == null) localStorage.removeItem(key);
+        else localStorage.setItem(key, json(value));
+      }
+      localStorage.setItem(STORE_KEY, raw);
+    } catch (e) {
+      for (const [key, value] of saved) {
+        try {
+          if (value == null) localStorage.removeItem(key);
+          else localStorage.setItem(key, value);
+        } catch (_) { /* 主库仍保留，下面明确提示保存失败 */ }
+      }
+      throw storageFailure(e);
+    }
+    baseline = raw;
+    blocked = false;
+    db.storageError = '';
+    Object.assign(db, data);
+    updateStreak();
+    db.refreshDueSchedule();
+    return { captures: db.captures.length, cards: db.cards.length };
   }
-});
 
-DB.dueCards = function () {
-  this.refreshDueSchedule();
-  return this.cards.filter(c => c.status === 'learning' && c.stage <= 5 && c.due);
-};
-DB.pendingCaptures = function () {
-  return this.captures.filter(c => c.status === 'awaiting');
-};
-DB.cardById = function (id) { return this.cards.find(c => c.id === id); };
-DB.captureById = function (id) { return this.captures.find(c => c.id === id); };
+  db.importJSON = function (text) {
+    const parsed = JSON.parse(text);
+    if ((parsed?.app && parsed.app !== 'shiyi') || parsed?.version > SEED_VERSION) {
+      throw new Error('备份来源或版本不受支持');
+    }
+    const src = parsed?.data || parsed;
+    const data = normalize(src);
+    const round = src.reviewRound;
+    const chats = src.chatDrafts;
+    if (round && (!Array.isArray(round.queue) || !round.queue.every(id => typeof id === 'string') ||
+        !Number.isInteger(round.idx) || round.idx < 0 || round.idx > round.queue.length)) {
+      throw new Error('备份中的复习轮次无效');
+    }
+    if (chats && (typeof chats !== 'object' || Array.isArray(chats) ||
+        Object.values(chats).some(d => !d || !Array.isArray(d.msgs) ||
+          d.msgs.some(m => !m || !['user','assistant'].includes(m.role) || typeof m.content !== 'string')))) {
+      throw new Error('备份中的工具箱草稿无效');
+    }
+    data.meta.datasetId = nonce();
+    const aux = [[ROUND, round]];
+    if (Object.hasOwn(src, 'chatDrafts')) aux.push([CHATS, chats]);
+    return replace(data, aux);
+  };
+
+  function changeExamples(show) {
+    db.sync();
+    if (blocked) throw new Error(db.storageError);
+    const data = clone(payload());
+    markOwnership(data);
+    for (const key of ['captures','cards','reviewLog']) data[key] = data[key].filter(x => !x.demo);
+    if (show) {
+      const examples = seedDB();
+      for (const key of ['captures','cards']) {
+        const personal = indexed(data[key]);
+        data[key].push(...examples[key].filter(x => !personal.has(x.id)));
+      }
+    }
+    // 恢复演示同时保留实际内容、个人统计及工具箱草稿。
+    const round = readSidecar(ROUND);
+    const personalIds = new Set(data.cards.filter(c => !c.demo).map(c => c.id));
+    const keep = Array.isArray(round?.queue) && round.queue.every(id => personalIds.has(id));
+    return replace(data, keep ? [] : [[ROUND, null]]);
+  }
+  db.startFresh = () => changeExamples(false);
+  db.resetToSeed = () => changeExamples(true);
+
+  db.refreshDueSchedule();
+  window.addEventListener('storage', e => {
+    if (e.key !== STORE_KEY && e.key !== null) return;
+    if (db.sync() && typeof render === 'function') render();
+  });
+  window.addEventListener('focus', () => {
+    const changed = db.sync();
+    const previous = db.profile.streakDays;
+    updateStreak();
+    if ((db.refreshDueSchedule() || changed || previous !== db.profile.streakDays) && typeof render === 'function') render();
+  });
+  return db;
+})();
