@@ -30,20 +30,35 @@ async function exercise(context, origin) {
   assert.deepEqual([empty.cards.length, empty.captures.length, empty.reviewLog.length], [0, 0, 0]);
   assert.ok(await page.locator('[data-act=readMode][data-mode=ai]').isDisabled());
   await click(page, 'sampleNote');
-  assert.match(await page.locator('#heroGoal').inputValue(), /固定顺序/);
+  assert.match(await page.locator('#heroGoal').inputValue(), /一致性哈希.*哪些键需要迁移/);
   await click(page, 'heroSubmit');
   await page.waitForURL('**#/report/**');
   const locate = () => page.locator('.evidence-panel [data-act=capSnap]').first().click();
   await locate();
-  assert.match(await page.locator('.split-reader .snap-b.hit mark').innerText(), /练习和疲劳/);
+  assert.match(await page.locator('.split-reader .snap-b.hit mark').innerText(), /21 到 50.*先遇到的节点/);
+  await page.locator('.example-jumps button').first().click();
+  assert.match(await page.locator('.split-reader .snap-b.hit mark').innerText(), /更容易扩展/);
+  await page.locator('.example-jumps button').last().click();
+  assert.match(await page.locator('.split-reader .snap-b.hit mark').innerText(), /21 到 50/);
+  await click(page, 'exampleQuiz');
+  await page.locator('#overlay .transfer button').nth(1).click();
+  assert.match(await page.locator('#overlay [role=status]').innerText(), /答对/);
+  await page.keyboard.press('Escape');
   const sample = await read(page);
+  assert.equal(sample.reviewLog.length, 0);
   assert.equal(sample.cards.length, 1);
   assert.equal(sample.cards[0].demo, true);
+  assert.deepEqual(sample.captures[0].evidence.map(r=>r.blockId), ['b4','b3','b5']);
   assert.equal(sample.captures[0].cardId, sample.cards[0].id);
   console.log('✓ 首次空库、无密钥摘读、原文精确定位');
 
   await go('review');
   await click(page, 'flip');
+  await page.locator('.transfer button').first().click();
+  assert.match(await page.locator('.transfer [role=status]').innerText(), /仍由 A/);
+  await page.locator('.transfer button').nth(1).click();
+  assert.match(await page.locator('.transfer [role=status]').innerText(), /答对.*21 到 60/);
+  assert.equal((await read(page)).reviewLog.length, 0);
   // Two same-turn events reach the delegated handler, even when the first disables the button.
   await page.locator('[data-f=good]').evaluate(button => {
     for (let i = 0; i < 2; i++) button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -154,7 +169,7 @@ async function exercise(context, origin) {
   }
   await checkWidth(newReport);
   await locate();
-  assert.match(await page.locator('#overlay .snap-b.hit mark').innerText(), /练习和疲劳/);
+  assert.match(await page.locator('#overlay .snap-b.hit mark').innerText(), /21 到 50.*先遇到的节点/);
   await checkWidth('原文弹窗');
   await page.keyboard.press('Escape');
   for (const route of ['home', 'library', 'palace', 'insights', 'toolbox', 'review']) {
@@ -217,6 +232,14 @@ async function portableTest(browser,errors) {
   page.on('request',r=>{if(/^https?:/.test(r.url()))errors.push('Network request in portable mode')});
   await page.context().setOffline(true);
   await page.goto(url+'#/home');
+  await page.locator('#heroGoal').fill('保留我原来的问题');
+  page.once('dialog', d=>d.dismiss());
+  await click(page,'sampleNote');
+  assert.equal(await page.locator('#heroGoal').inputValue(),'保留我原来的问题');
+  await page.locator('#heroGoal').fill('');
+  await click(page,'sampleNote');
+  await click(page,'heroClearText');
+  assert.equal(await page.locator('#heroGoal').inputValue(),'');
   await click(page,'sampleNote');
   await click(page,'heroSubmit');
   await page.waitForURL('**#/report/**');
@@ -239,8 +262,21 @@ async function portableTest(browser,errors) {
   assert.equal((await read(page)).cards[0].palaceRoom,'commute');
   await page.locator('[data-act=tour][data-room=all]').click();
   await click(page,'flip');
+  await page.locator('.transfer button').last().click();
+  assert.match(await page.locator('.transfer [role=status]').innerText(), /70 顺时针/);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.locator('[data-f=good]').click();
   await page.locator('.done-card').waitFor();
+  await page.goto(url+'#/home');
+  await click(page,'sampleNote');
+  await page.locator('#heroGoal').fill('为什么不一定要搬三成数据？');
+  await click(page,'heroSubmit');
+  await page.waitForURL('**#/report/**');
+  await page.locator('.report-card').waitFor();
+  assert.equal(await page.locator('.example-guide, [data-act=exampleQuiz]').count(),0);
+  assert.equal((await read(page)).cards[0].demo,false);
+  await click(page,'leaveDemo');
+  assert.deepEqual((await read(page)).cards.map(c=>c.title),['为什么不一定要搬三成数据？']);
   await page.close();
   console.log('✓ 单文件断网运行、原文校验、改地点后刷新、漫游与评分');
 }

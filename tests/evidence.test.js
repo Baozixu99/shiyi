@@ -283,3 +283,14 @@ test('原文入库后写不下结果，保留待重试材料，不留下孤立�
   assert.equal(fresh.DB.cards.length, 1);
   assert.equal(fresh.DB.captureById(cap.id).cardId, card.id);
 });
+
+test('按问题摘读优先给出原文中的回答，只有问句时保留摘录能力', async () => {
+  const p = page();
+  const goal = '写入缓存后为什么还要等待确认？';
+  const answer = '因为缓存中的内容还没有持久化。';
+  for (const [value, expected] of [[goal + '\n' + answer, answer], [goal, goal]]) {
+    const cap = await p.api.submitCapture({kind: 'text', value, goal, mode: 'offline'});
+    const {card} = await p.api.offlineCard(cap.id);
+    assert.deepEqual(Array.from(card.points), [expected]);
+  }
+});

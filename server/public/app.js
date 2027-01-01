@@ -189,7 +189,10 @@ const ACTIONS = {
   },
   heroClearText() {
     const ta = $('#heroInput');
-    if (ta) { ta.value = ''; autoResizeHero(ta); }
+    if (ta) {
+      if (ta.value.trim() === HASH_ARTICLE && $('#heroGoal').value.trim() === HASH_GOAL) $('#heroGoal').value = '';
+      ta.value = ''; autoResizeHero(ta);
+    }
     S.heroFile = ''; S.heroFileObj = null;
     updateHeroHint();
   },
@@ -327,6 +330,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   if (e.target.id === 'libSearch') { S.libQuery = e.target.value; renderLibGrid(); }
   if (e.target.id === 'inboxSearch') { S.inboxQuery = e.target.value; renderInboxList(); }
+  if (e.target.id === 'heroGoal') updateHeroHint();
   if (e.target.id === 'heroInput') { autoResizeHero(e.target); updateHeroHint(); }
   /* R2-05：编辑实验材料/目标时，立即把旧结果标为「上次」 */
   if (e.target.id === 'labInput' || e.target.id === 'labGoal') updateLabDirty();
@@ -560,6 +564,10 @@ function updateHeroHint() {
   const ta = $('#heroInput');
   const v = ta ? ta.value.trim() : '';
   if (!v) {hint.innerHTML='支持 TXT、Markdown、HTML、CSV 和 JSON';return;}
+  if (v === HASH_ARTICLE && $('#heroGoal').value.trim() === HASH_GOAL) {
+    hint.innerHTML = ic('book') + '示例文章 · 不计入个人统计 · <button class="link-btn" data-act="heroClearText">清空示例</button>';
+    return;
+  }
   if (detectKind(v) === 'link') {
     if(portable){hint.textContent='单文件版无法读取网页，请复制网页正文。';return;}
     let host = '网页链接';
@@ -622,7 +630,7 @@ async function submitHeroFlow() {
         else if (res && res.failed) toast('未能生成分析：' + (target.failReason || '未知原因'), false);
         else if(res?.duplicate) toast('已打开相同材料的记录');
     else if (res && res.card) toast(offline?'已摘录原句并生成卡片':'研读完成，已生成卡片', true);
-        else if (res) toast('分析完成 · 判定为无阅读价值，待你确认', false);
+        else if (res) toast('研读完成 · 请确认是否保留', false);
         if (S.route === 'report' && S.reportId === target.id) render();
         else go('report', target.id);
         return;
@@ -633,7 +641,7 @@ async function submitHeroFlow() {
       updateHeroHint();
       toast('补录请直接粘贴正文文字，本次按普通提交处理', false);
     }
-    const cap = await api.submitCapture({ kind, value, filename, goal,mode,demo:value===CLASS_NOTE });
+    const cap = await api.submitCapture({ kind, value, filename, goal,mode,demo:kind==='text' && value===HASH_ARTICLE && goal===HASH_GOAL });
     toast(offline?'正在摘录原句':'正在研读材料');
     render();
     const res = await analyze(cap.id);
@@ -641,7 +649,7 @@ async function submitHeroFlow() {
     else if (res && res.failed) toast('未能生成分析：' + (cap.failReason || '未知原因'), false);
     else if(res?.duplicate) toast('已打开相同材料的记录');
     else if (res && res.card) toast(offline?'已摘录原句并生成卡片':'研读完成，已生成卡片', true);
-    else if (res) toast('分析完成 · 判定为无阅读价值，待你确认', false);
+    else if (res) toast('研读完成 · 请确认是否保留', false);
     if (S.route === 'report' && S.reportId === cap.id) render();
     else go('report', cap.id);
   } catch(err){
@@ -680,7 +688,7 @@ function statusChip(c) {
     : '<span class="chip ok">' + ic('checkc') + '已转化 · 值得读</span>';
   if (c.status === 'awaiting') return (c.scenario && c.scenario.action)
     ? '<span class="chip ok">' + ic('zap') + '扫一眼即可</span>'
-    : '<span class="chip warn">' + ic('flag') + '待确认 · 无阅读价值</span>';
+    : '<span class="chip warn">' + ic('flag') + '待确认 · 建议略过</span>';
   if (c.status === 'failed') return '<span class="chip err">' + ic('alert') + '处理失败</span>';
   if (c.status === 'restricted') return '<span class="chip mute">' + ic('lock') + '抓取受限</span>';
   return '<span class="chip mute">已丢弃</span>';
@@ -701,8 +709,8 @@ function heroHTML() {
     <button data-act="readMode" data-mode="offline" aria-pressed="${readMode==='offline'}">${ic('book')}原文摘读</button>
     <button data-act="readMode" data-mode="ai" aria-pressed="${readMode==='ai'}">${ic('spark')}AI 研读</button></div>
     <span id="modeHelp" class="hero-sub"></span></div>
-    <textarea id="heroInput" aria-label="阅读材料" rows="3" placeholder="粘贴一段课堂笔记、文章或网页链接…"></textarea>
-    <div class="hero-goal-row">${ic('search')}<input id="heroGoal" aria-label="阅读问题" maxlength="60" placeholder="想弄清哪个问题？（选填）"></div>
+    <textarea id="heroInput" aria-label="阅读材料" rows="3" placeholder="粘贴公众号文章、技术博客链接，或直接输入正文…"></textarea>
+    <div class="hero-goal-row">${ic('search')}<input id="heroGoal" aria-label="阅读问题" maxlength="60" placeholder="你想从这篇文章里弄懂什么？（选填）"></div>
     <input type="file" id="heroFileInput" accept=".txt,.md,.markdown,.html,.htm,.csv,.json" hidden>
     <div class="hero-foot"><div class="hero-hint" id="heroHint"></div><div class="hero-actions">
       <button class="btn ghost" data-act="heroFilePick" aria-label="导入本地文档">${ic('upload')}导入文档</button>
@@ -724,7 +732,7 @@ function captureCard(c) {
       (c.status === 'awaiting' ? ((c.scenario && c.scenario.action) ?
         '<div class="notice-box">' + ic('zap') + esc(c.scenario.action) + '</div>' +
         '<p class="sub-line">一次性通知 · 扫一眼即可，默认不加入复习。</p>'
-        : '<p class="sub-line">AI 判定无阅读价值，等你裁决 — 可在「待确认」中处理。</p>') : '') +
+        : '<p class="sub-line">AI 建议略过。你可以查看理由，再决定是否保留。</p>') : '') +
     '</div>' +
     '<div class="cap-side">' +
       ((c.status === 'analyzed'||c.status==='failed') ? '<button class="btn sm ghost" data-act="viewReport" data-id="' + c.id + '">分析报告 ' + ic('chevr') + '</button>' + (c.cardId && DB.cardById(c.cardId)?'<button class="btn sm" data-act="openCard" data-id="' + c.cardId + '">' + ic('layers') + '查看卡片</button>':'') : '') +
@@ -814,7 +822,7 @@ function renderInboxList() {
 function renderConfirm() {
   const list = DB.pendingCaptures();
   const body = list.length === 0
-    ? '<div class="empty">' + ic('flag', 'big') + '<h3>没有待确认的内容</h3><p>AI 判定为「无阅读价值」的内容会先到这里，由你裁决 — AI 永远不会自动删除你的收藏。</p></div>'
+    ? '<div class="empty">' + ic('flag', 'big') + '<h3>没有待确认的内容</h3><p>AI 建议略过的文章会先放在这里，是否保留由你决定。</p></div>'
     : '<div class="batch-bar reveal"><span>已选 ' + S.batch.size + ' / ' + list.length + '</span>' +
       '<button class="btn sm ghost" data-act="batchAll">' + (S.batch.size === list.length ? '取消全选' : '全选') + '</button>' +
       '<button class="btn sm danger" data-act="batchDecide" data-action="drop">' + ic('trash') + '批量丢弃</button>' +
@@ -823,7 +831,7 @@ function renderConfirm() {
         '<div class="card await reveal' + (S.batch.has(c.id) ? ' sel' : '') + '">' +
           '<label class="cb" data-act="batchToggle" data-id="' + c.id + '"><input type="checkbox" ' + (S.batch.has(c.id) ? 'checked' : '') + ' tabindex="-1"><i>' + ic('check') + '</i></label>' +
           '<div class="cap-main">' +
-            '<div class="cap-top">' + (c.scenario && c.scenario.action ? '<span class="chip ok">扫一眼即可</span>' : '<span class="chip warn">无阅读价值</span>') + '<span class="chip mute">' + esc(c.verdict.contentType) + '</span><span class="meta">' + esc(c.sourceName) + ' · ' + esc(c.collectedAt) + '</span></div>' +
+            '<div class="cap-top">' + (c.scenario && c.scenario.action ? '<span class="chip ok">扫一眼即可</span>' : '<span class="chip warn">建议略过</span>') + '<span class="chip mute">' + esc(c.verdict.contentType) + '</span><span class="meta">' + esc(c.sourceName) + ' · ' + esc(c.collectedAt) + '</span></div>' +
             '<h3 class="cap-title">' + esc(c.title) + '</h3>' +
             (c.scenario && c.scenario.action ? '<div class="notice-box">' + ic('zap') + esc(c.scenario.action) + '</div>' : '') +
             '<p class="verdict-reason"><b>AI 判定理由：</b>' + esc(c.verdict.reason) + '</p>' +
@@ -1013,6 +1021,7 @@ function renderReview() {
             '<ol class="pts">' + card.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
             (card.excerpt && !card.points.includes(card.excerpt) ? '<blockquote>' + esc(card.excerpt) + excerptTag(card) + '</blockquote>' : '') +
             '<p class="meta">' + (card.sourceUrl ? ic('link') + ' ' : '') + esc(card.sourceName) + '</p>' +
+            (card.demo && isHashExample(DB.captureById(card.captureId)) ? transferExercise() : '') +
             '<div class="fb-row">' +
               '<button class="fb forgot" data-act="feedback" data-f="forgot">' + ic('rotl') + '<b>忘记 <kbd class="kbd">1</kbd></b><i>回到 D0</i></button>' +
               '<button class="fb vague" data-act="feedback" data-f="vague">' + ic('minus') + '<b>模糊 <kbd class="kbd">2</kbd></b><i>顺延至明天</i></button>' +
@@ -1243,13 +1252,15 @@ function cardPlanText(card) {
 }
 function reportCardHTML(card, cap) {
   const hasSnap = cap && cap.snapshot && Array.isArray(cap.blocks) && cap.blocks.length;
+  const example = isHashExample(cap);
   return '<div class="report-card reveal">' +
     '<div class="rc-head">' + ic('layers') + '<b>知识卡片</b><span class="meta">' + cardPlanText(card) + '</span></div>' +
     '<h3>' + esc(card.title) + '</h3>' +
     '<ol class="pts">' + card.points.map(p => '<li>' + esc(p) + '</li>').join('') + '</ol>' +
     (card.excerpt && !card.points.includes(card.excerpt) ? '<blockquote>' + esc(card.excerpt) + excerptTag(card) + '</blockquote>' : '') +
     '<div class="row-actions">' +
-      '<button class="btn primary" data-act="goReview">' + ic('calcheck') + '开始今日复习</button>' +
+      (example ? '<button class="btn primary" data-act="exampleQuiz" data-id="' + esc(cap.id) + '">换个条件试答</button>' : '') +
+      '<button class="btn '+(example?'':'primary')+'" data-act="goReview">' + ic('calcheck') + '开始今日复习</button>' +
       '<button class="btn" data-act="openCard" data-id="' + card.id + '">' + ic('edit') + '查看 / 编辑卡片</button>' +
       (hasSnap ? '<button class="btn ghost" data-act="openSnapshot" data-id="' + cap.id + '">' + ic('eye') + (S.reportSplit && S.reportSplit.capId === cap.id ? '收起原文对照' : '并排对照原文') + '</button>' : '') +
     '</div>' +
@@ -1330,7 +1341,9 @@ function renderReport() {
   } else if (!v) {
     verdictBlock = '<div class="verdict pending reveal">' + ic('loader') + '<p>AI 正在分析这条内容<span class="think-dots"><i></i><i></i><i></i></span></p>' + processSteps(c) + '</div>';
   } else if(c.offline) {
-    verdictBlock='<div class="verdict worth reveal"><div class="v-badge">'+ic('book')+'原文摘读</div><p class="v-reason">从材料里选出原句，点击证据可回到上下文。未调用模型。</p></div>'+(card?reportCardHTML(card,c):'');
+    const guide = isHashExample(c) ? exampleGuide(c) :
+      '<div class="verdict worth reveal"><div class="v-badge">'+ic('book')+'原文摘读</div><p class="v-reason">从材料里选出原句，点击证据可回到上下文。未调用模型。</p></div>';
+    verdictBlock=guide+(card?reportCardHTML(card,c):'');
   } else if (worth) {
     verdictBlock =
       '<div class="verdict worth reveal"><div class="v-badge">' + ic('checkc') + '值得读</div>' +
@@ -1620,7 +1633,7 @@ function openDataModal() {
         '<button class="btn sm" data-act="dataImportPick">' + ic('upload') + '导入备份</button>' +
       '</div>' +
       '<div class="data-item">' +
-        '<div class="data-item-info"><b>添加或更新示例卡</b><span>保留个人内容，加载课堂学习示例</span></div>' +
+        '<div class="data-item-info"><b>添加或更新示例卡</b><span>保留个人内容，载入技术文章和知识卡片示例</span></div>' +
         '<button class="btn sm danger" data-act="dataReset">' + ic('rotl') + '载入示例</button>' +
       '</div>' +
     '</div>' +

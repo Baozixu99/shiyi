@@ -27,6 +27,30 @@ function dateKeyFromOffset(offsetDays) {
 const STORE_KEY = 'shiyi-db-v2'; // 沿用原键，旧版用户无需重新导入
 const SEED_VERSION = 3;
 
+// 首次试读、原文核对和示例库使用同一篇短文。段落编号与阅读器一致。
+const HASH_GOAL = '一致性哈希：A 在 20，B 在 80，新增 C（50）后哪些键需要迁移？为什么？';
+const HASH_PARAGRAPHS = [
+  '一致性哈希如何减少扩容时的数据迁移？',
+  '分布式缓存常用一致性哈希来减少扩容时的数据搬迁，让系统更容易扩展。',
+  '在编号 0 到 99 的哈希环上，节点 A 在 20，B 在 80，每个键只存一份，从键的哈希位置起顺时针遇到的第一个节点负责它。',
+  '在位置 50 新增节点 C 后，只有哈希位置在 21 到 50 的键需要从 B 迁移到 C，因为它们顺时针先遇到的节点从 B 变成了 C。',
+  '位置 20 的键仍归 A，位置 50 的键恰好落在 C 上，位置 51 的键仍归 B。',
+  '这段区间占环的三成，但实际搬多少数据取决于键的分布。'
+];
+const HASH_ARTICLE = HASH_PARAGRAPHS.join('\n');
+
+// 仅用于识别旧备份里未经修改的演示卡，避免把它记成个人学习数据。
+const LEGACY_HASH_CARD = {
+  title: '一致性哈希如何将节点增减的数据迁移量从「全量」降到「1/N」',
+  points: [
+    '哈希环：节点与数据映射到同一 [0, 2^32) 环上，顺时针归属第一个节点',
+    '节点上下线只影响环上相邻区间的数据，迁移量从全量降为 1/N',
+    '虚拟节点（每物理节点 100~200 个）打散热点，解决数据倾斜',
+    '代价：全局有序遍历困难，需要额外维护路由表'
+  ],
+  excerpt: '「仅 1/N 的数据需要迁移」——这是缓冲层、分库分表、CDN 调度共用的同一把钥匙。',
+  tags: ['分布式', '后端']
+};
 function seedDB() {
 const data = {
   meta: { idSeq: 100, seedVersion: SEED_VERSION, scheduleMode: 'adaptive' },
@@ -36,21 +60,16 @@ const data = {
   /* ---------------- 收藏内容 ---------------- */
   captures: [
     {
-      id: 'cap-01', type: 'link',
-      title: '深入浅出一致性哈希：为什么仅 1/N 的数据需要迁移',
-      sourceName: '技术weekly', sourceUrl: 'https://tech-weekly.example.com/consistent-hashing',
+      id: 'cap-01', type: 'text', title: HASH_PARAGRAPHS[0],
+      sourceName: '技术文章示例', sourceUrl: null, raw: HASH_ARTICLE, goal: HASH_GOAL,
       collectedAt: '今天 09:12', cover: 'assets/cover-hashring.jpg',
-      status: 'analyzed', snapshot: true,
-      verdict: { value: 'worth', contentType: '技术解读',
-        reason: '含可复用的算法原理与图解推导，观点有数据支撑，属于高信息密度的技术内容。' },
+      status: 'analyzed', snapshot: true, offline: true, mode: 'offline',
+      verdict: { value: 'worth', contentType: '原文摘录', reason: '示例原句，可回到原文核对。' },
       cardId: 'card-01',
-      blocks: [
-        { id: 'b1', text: '一致性哈希要解决的核心问题是：在分布式缓存场景下，普通取模路由（hash(key) % N）在节点数变化时会导致几乎全部数据的映射关系失效。假设有 100 万条缓存数据、10 个节点，扩容到 11 个节点时，取模公式中的 N 变了，约 91% 的数据会被路由到与之前不同的节点，缓存命中率瞬间崩塌。' },
-        { id: 'b2', text: '一致性哈希的做法是把哈希空间组织成一个环（0 到 2^32-1）。节点与数据都映射到同一个环上，每条数据顺时针找到的第一个节点就是它的归属。这样当新增一个节点时，只有「新节点与它的前一个节点之间」这一段弧上的数据需要迁移，比例大约是 1/N——10 个节点时只有约 10% 的数据要动。' },
-        { id: 'b3', text: '但朴素的一致性哈希有一个明显缺陷：节点在环上的分布是随机的，可能出现两段节点挤在一起的情况，导致负载严重不均。工程上的标准解法是引入虚拟节点（virtual node）：每个物理节点在环上放置 100 到 200 个虚拟副本。实测中，150 个虚拟节点可以把节点间负载差异控制在 5% 以内。' },
-        { id: 'b4', text: '文章还对比了三种实践方案的取舍：Redis Cluster 用的 hash slot（16384 个槽）本质是一致性哈希的离散化变体，牺牲一点灵活性换来了极简的重分配协议；Memcached 客户端分片用的 ketama 是经典一致性哈希实现；而 DynamoDB/Cassandra 风格的改进版则把虚拟节点与异构权重结合，允许按机器配置分配不同数量的虚拟节点。' },
-        { id: 'b5', text: '最后是迁移期的边界问题：扩容瞬间新旧路由表并存，客户端需要同时容忍两个视图。常见做法是双读（先读新表、miss 后读旧表回填）或者由代理层统一平滑切换。作者提醒：1/N 的迁移比例只对「节点数远大于 1」成立，2 到 3 个节点的小集群首次扩容仍会迁移 33% 到 50% 的数据，别被宣传数字误导。' }
-      ]
+      blocks: HASH_PARAGRAPHS.map((text, i) => ({ id: 'b' + (i + 1), text })),
+      evidence: [3, 2, 4].map((i, j) => ({ point: j + 1, blockId: 'b' + (i + 1), quote: HASH_PARAGRAPHS[i] })),
+      scope: { readBlocks: HASH_PARAGRAPHS.length, totalBlocks: HASH_PARAGRAPHS.length,
+        readChars: HASH_PARAGRAPHS.join('').length, coverage: 'full' }
     },
     {
       id: 'cap-02', type: 'link',
@@ -134,15 +153,9 @@ const data = {
   cards: [
     {
       id: 'card-01', captureId: 'cap-01',
-      title: '一致性哈希如何将节点增减的数据迁移量从「全量」降到「1/N」',
-      points: [
-        '哈希环：节点与数据映射到同一 [0, 2^32) 环上，顺时针归属第一个节点',
-        '节点上下线只影响环上相邻区间的数据，迁移量从全量降为 1/N',
-        '虚拟节点（每物理节点 100~200 个）打散热点，解决数据倾斜',
-        '代价：全局有序遍历困难，需要额外维护路由表'
-      ],
-      excerpt: '「仅 1/N 的数据需要迁移」——这是缓冲层、分库分表、CDN 调度共用的同一把钥匙。',
-      sourceName: '技术weekly', sourceUrl: 'https://tech-weekly.example.com/consistent-hashing',
+      title: HASH_GOAL, points: [3, 2, 4].map(i => HASH_PARAGRAPHS[i]),
+      excerpt: HASH_PARAGRAPHS[3], excerptVerbatim: true, offline: true,
+      sourceName: '技术文章示例', sourceUrl: null,
       tags: ['分布式', '后端'], status: 'learning', stage: 2,
       reviews: 2, due: true, shared: false, cover: 'assets/cover-hashring.jpg',
       createdAt: '今天 09:12'
@@ -356,12 +369,14 @@ const DB = (() => {
     const demoCaps = new Set();
     for (const c of data.captures) {
       const original = sampleCaps.get(c.id);
-      if (c.demo == null) c.demo = !!original && original.title === c.title;
+      if (c.demo == null) c.demo = !!original && (original.title === c.title ||
+        (c.id === 'cap-01' && c.title === '深入浅出一致性哈希：为什么仅 1/N 的数据需要迁移'));
       if (c.replenished || (original && c.raw && c.raw !== original.raw)) c.demo = false;
       if (c.demo) demoCaps.add(c.id);
     }
     for (const c of data.cards) {
-      const original = sampleCards.get(c.id);
+      const original = c.id === 'card-01' && c.title === LEGACY_HASH_CARD.title
+        ? LEGACY_HASH_CARD : sampleCards.get(c.id);
       if (c.demo == null) c.demo = !!original || demoCaps.has(c.captureId);
       // 用户改写过的内置笔记属于个人内容，移除示例时不可删除。
       if (c.demo && (c.memo || (original && ['title', 'points', 'tags', 'excerpt'].some(k => json(c[k]) !== json(original[k]))))) {

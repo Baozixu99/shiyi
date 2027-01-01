@@ -228,9 +228,12 @@ function extractSourceLines(blocks, goal) {
       candidates.push({ quote, blockId: b.id, score });
     }
   }
+  // 题目常与用户问题高度重合。正文有可摘录的回答时，避免用问句本身作答案。
+  const answers = candidates.filter(c => !/[?？]$/.test(c.quote));
+  const pool = terms.length && answers.some(c => termScore(c.quote, terms) > 0) ? answers : candidates;
   const seen = new Set();
   const lines = [];
-  for (const candidate of candidates.sort((a, b) => b.score - a.score)) {
+  for (const candidate of pool.sort((a, b) => b.score - a.score)) {
     if (seen.has(candidate.quote)) continue;
     seen.add(candidate.quote);
     lines.push({ blockId: candidate.blockId, quote: candidate.quote, point: lines.length + 1 });

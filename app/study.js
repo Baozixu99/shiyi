@@ -23,22 +23,22 @@ function applyMode() {
   const action=$('[data-act="heroSubmit"]');
   if (action) action.innerHTML=ic(ai?'spark':'book')+(ai?'开始研读':'提取原文卡');
   const h=$('#modeHelp');
-  if (portable && $('#heroInput')) $('#heroInput').placeholder='粘贴一段课堂笔记或文章正文…';
-  if(h) h.textContent=portable?'单文件版 · 仅在本机摘读。请粘贴正文，用完记得导出备份。':ai?'研读时会将正文和问题发给模型服务。':'用原句制卡，文本留在本机。网页链接由服务端读取。';
+  if (portable && $('#heroInput')) $('#heroInput').placeholder='粘贴文章正文或你想读懂的段落…';
+  if(h) h.textContent=portable?'单文件版 · 仅在本机摘读。请粘贴正文，用完记得导出备份。':ai?'模型会收到正文和问题，给出读法建议并标注依据。':'按问题摘取原句。文本留在本机，网页由服务端读取。';
   const b=$('[data-mode="ai"][data-act="readMode"]');
   if(b) {b.disabled=!capabilities.aiAvailable;b.title=b.disabled?'服务未配置模型，可直接摘读原文':'结合阅读目标分析并制卡';}
 }
 function introHero() {
-  return `<div class="intro"><div><h2>今天，想记住什么？</h2><p>从一段原文开始，带着问题阅读，合上笔记回想。</p></div>
-    <button class="sample-link" data-act="sampleNote">${ic('filetext')}试读一则课堂笔记 ${ic('chevr')}</button></div>`;
+  return `<div class="intro"><div><h2>这篇文章，值得细读吗？</h2><p>先找出回答你问题的段落，再合上原文，试着自己讲清楚。</p></div>
+    <button class="sample-link" data-act="sampleNote">${ic('filetext')}试读示例 · 一致性哈希 ${ic('chevr')}</button></div>`;
 }
 function todayCards() {
   const due=DB.dueCards().length, pending=DB.pendingCaptures().length, count=DB.cards.filter(c=>!c.demo&&c.status!=='archived').length;
-  return `<div class="today-panes"><section class="today-next">
+  return `<section class="today-next">
     <div class="sectionhead"><h3>今日学习</h3><button class="link-btn" data-act="nav" data-nav="insights">学习记录 ${ic('chevr')}</button></div>
-    <div class="today-rows"><button data-act="goReview"><b>${due}</b><span>待复习</span></button><button data-act="nav" data-nav="confirm"><b>${pending}</b><span>待确认</span></button><button data-act="nav" data-nav="library"><b>${count}</b><span>个人在用卡</span></button></div>
+    <div class="today-line"><div class="today-rows"><button data-act="goReview"><b>${due}</b><span>待复习</span></button><button data-act="nav" data-nav="confirm"><b>${pending}</b><span>待确认</span></button><button data-act="nav" data-nav="library"><b>${count}</b><span>个人在用卡</span></button></div>
     <button class="btn primary" data-act="${due?'goReview':'newCardOpen'}">${ic(due?'calcheck':'plus')}${due?'开始复习':'手动建卡'}</button>
-    </section><button class="campus-tile" data-act="nav" data-nav="palace"><span><small>记忆宫殿</small><b>沿着校园回想</b><i>进入漫游 ${ic('chevr')}</i></span></button></div>`;
+    </div></section>`;
 }
 function demoBanner() {
   if(DB.hasDemo())return `<div class="demo-note"><span>包含示例卡，示例练习不计入个人统计。</span><button data-act="leaveDemo">移除示例</button></div>`;
@@ -46,7 +46,7 @@ function demoBanner() {
 }
 const PLACES = [
   {id:'study',name:'图书馆',x:15,y:48,hint:'在书架旁，回忆概念和原理。',match:['分布式','后端','算法','网络','技术解读']},
-  {id:'living',name:'咖啡馆',x:39,y:61,hint:'在窗边，把学习方法讲给同学听。',match:['思维模型','效率方法','经验分享']},
+  {id:'living',name:'咖啡馆',x:39,y:61,hint:'坐在窗边，试着把原理讲给朋友听。',match:['思维模型','效率方法','经验分享']},
   {id:'commute',name:'湖心桥',x:62,y:48,hint:'走上桥，回想论据和结论的联系。',match:['认知科学','学习方法','研究解读']},
   {id:'atelier',name:'实验室',x:84,y:58,hint:'在实验台前，回忆条件和操作步骤。',match:[]}
 ];
@@ -184,17 +184,75 @@ function checkAlerts() {
     localStorage.setItem('shiyi-notified',day);
   }catch(e){/* 不支持系统通知时仍可使用站内提醒。 */}
 }
+// 只有完整示例及其默认问题才显示手写的导读。个人文章始终走普通摘读流程。
+function isHashExample(cap) {
+  return cap?.demo && cap.raw === HASH_ARTICLE && cap.goal === HASH_GOAL &&
+    cap.blocks?.length === HASH_PARAGRAPHS.length &&
+    cap.blocks.every((b, i) => b.id === 'b'+(i+1) && b.text === HASH_PARAGRAPHS[i]);
+}
+
+function exampleGuide(cap) {
+  const jump = (index, label) => {
+    const b = cap.blocks[index];
+    return `<button class="link-btn" data-act="capSnap" data-id="${esc(cap.id)}"
+      data-block="${b.id}" data-quote="${esc(b.text)}" data-label="${label}">第 ${index+1} 段 · ${label} ${ic('chevr')}</button>`;
+  };
+  return `<section class="example-guide">
+    <div><h3>示例导读 · 哪一段值得细读？</h3>
+      <p>第 2 段只说能减少迁移。第 4 段解释了哪些键会搬走，以及为什么。点开两段，对照原文。</p>
+      <div class="example-jumps">${jump(1,'看结论')}${jump(3,'看推导')}</div>
+    </div>
+    <svg viewBox="0 0 184 148" role="img" aria-label="从顶部 0 顺时针编号，A 在 20，B 在 80。新节点 C 在 50，迁移区间从 21 到 50。">
+      <circle cx="92" cy="68" r="46" fill="none" stroke="var(--accent-border)" stroke-width="3"/>
+      <path d="M135.75 53.79A46 46 0 0 1 92 114" fill="none" stroke="currentColor" stroke-width="5"/>
+      <path d="M128 85l4 6 7-2" fill="none" stroke="currentColor" stroke-width="2"/>
+      <g fill="var(--surface)" stroke="currentColor" stroke-width="2.5"><circle cx="135.75" cy="53.79" r="4"/><circle cx="48.25" cy="53.79" r="4"/><circle cx="92" cy="114" r="5" fill="currentColor"/></g>
+      <g fill="currentColor" font-size="13" font-weight="600" text-anchor="middle"><text x="92" y="15">0</text><text x="161" y="57">A 20</text><text x="23" y="57">B 80</text><text x="92" y="138">C 50</text><text x="92" y="73">B → C</text></g>
+    </svg>
+  </section>`;
+}
+
+function transferExercise() {
+  return `<section class="transfer">
+    <h3>换个条件，试试你能不能推出来</h3>
+    <p>A 在 20，B 在 80。如果这次把新节点 C 放在 60，位置 20、30、55、70 的键中，哪些要从 B 迁到 C？</p>
+    <div role="group" aria-label="选择需要迁移的键">
+      ${['20、30、55','30、55','55、70'].map((label, i) =>
+        `<button type="button" data-act="tryTransfer" data-choice="${i}" aria-pressed="false">${label}</button>`).join('')}
+    </div>
+    <p role="status" aria-live="polite"></p>
+  </section>`;
+}
+
 const STUDY_ACTIONS={
+  exampleQuiz(el,id) {
+    const cap = DB.captureById(id);
+    if (!isHashExample(cap)) return;
+    openOverlay(`<div class="modal-head"><h3>一致性哈希 · 自测</h3>
+      <button class="icon-btn" data-act="overlayClose" aria-label="关闭">${ic('x')}</button></div>
+      ${transferExercise()}<p class="hint-line">试着解释每个键的去向。这次自测不改变复习进度。</p>`);
+  },
+  tryTransfer(el) {
+    const section=el.closest('.transfer');
+    section.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b===el)));
+    section.querySelector('[role="status"]').textContent=[
+      '再想想左端点。位置 20 正好落在 A 上，仍由 A 负责。',
+      '答对了。迁移范围是 21 到 60。30 和 55 先遇到 C，20 仍归 A，70 仍归 B。',
+      '从 70 顺时针走，先遇到的是 80 的 B。再看看 30 会遇到谁。'
+    ][Number(el.dataset.choice)];
+  },
   verifyClaims(){runLocalCheck();},
   readMode(el){if(!el.disabled){readMode=el.dataset.mode;applyMode();}},
   sampleNote(){
     const ta=$('#heroInput');
-    if((ta.value.trim()||S.heroFileObj)&&!confirm('用课堂示例替换输入框里的内容？')) return;
+    if ((ta.value.trim() || S.heroFileObj || $('#heroGoal').value.trim() || S.replenishFor) &&
+        !confirm('载入示例会替换当前材料和问题，并退出补录。继续吗？')) return;
+    S.replenishFor=null;
     S.heroFile='';S.heroFileObj=null;
-    ta.value=CLASS_NOTE;
-    $('#heroGoal').value='为什么固定顺序会影响比较结果？';
-    autoResizeHero(ta);updateHeroHint();ta.focus();
-    toast('这是示例笔记，生成的卡不计入个人统计。');
+    ta.value=HASH_ARTICLE;
+    $('#heroGoal').value=HASH_GOAL;
+    autoResizeHero(ta);updateHeroHint();ta.focus();ta.setSelectionRange(0,0);ta.scrollTop=0;
+    toast('已填入示例文章和问题，示例练习不计入个人统计。');
   },
   schedule(el){try{DB.setScheduleMode(el.dataset.mode);render();toast('新的复习节奏将在下次评分时生效。',true);}catch(e){toast(e.message,false);}},
   studyPeriod(el){periodDays=Number(el.dataset.days);render();},
@@ -216,7 +274,6 @@ const STUDY_ACTIONS={
     }catch(e){toast('当前浏览器未授权或不支持系统通知，仍可使用站内提醒。',false);}
   }
 };
-const CLASS_NOTE='课堂笔记 · 怎样设计公平的对照实验？\n比较两种学习方法时，先让两组同学使用难度相近的材料，并保持学习时间一致。\n如果所有人都先尝试方法甲，再尝试方法乙，练习和疲劳就可能影响第二次成绩。\n可以让一半同学先用甲、另一半先用乙，再交换顺序。\n最后用相同的评分标准核对两组结果，记录仍然无法排除的干扰因素。';
 document.addEventListener('change',e=>{
   const id=e.target.dataset?.place;
   if(!id)return;
@@ -237,10 +294,10 @@ function localCheckHTML() {
     <div class="sectionhead"><h2>原文校验</h2><button class="btn primary" data-act="verifyClaims">逐条核对</button></div>
     <p>哪一句是原话？哪个数字缺少依据？换成自己的材料也能试。仅本地比对，不调用模型，也不写入卡片库。</p>
     <div class="check-fields">
-      <label>原文<textarea class="input" id="checkSource" rows="6" maxlength="120000">${esc(CLASS_NOTE)}</textarea></label>
-      <label>待核对的说法 · 每行一句<textarea class="input" id="checkClaims" rows="6" maxlength="5000">可以让一半同学先用甲、另一半先用乙，再交换顺序。
-调整顺序后，成绩提高了 30%。
-交换尝试顺序，控制练习和疲劳的影响。</textarea></label>
+      <label>原文<textarea class="input" id="checkSource" rows="6" maxlength="120000">${esc(HASH_ARTICLE)}</textarea></label>
+      <label>待核对的说法 · 每行一句<textarea class="input" id="checkClaims" rows="6" maxlength="5000">${esc(HASH_PARAGRAPHS[3])}
+扩容后一定有 30% 的数据需要迁移。
+新节点只接管顺时针先遇到它的那些键。</textarea></label>
     </div>
     <div id="checkResult" role="status" aria-live="polite"></div>
     <p class="hint-line">按段匹配原句，忽略空白差异。数量、单位与范围仅作文字比对，无法判定事实真伪。长句跨段时请分句核对。</p>
