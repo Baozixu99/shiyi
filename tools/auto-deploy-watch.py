@@ -119,7 +119,10 @@ def publish(exe, sha, stage):
         return False
     data = result.get("data") or {}
     site = data.get("site") or data.get("deploy_target") or data
-    if (str(site.get("deploy_type")) not in ("2", "function-web")
+    # 站点对象本身没有 deploy_type（只有 target_type），类型在 current_deployment 上
+    current = site.get("current_deployment") or {}
+    deploy_type = site.get("deploy_type", current.get("deploy_type"))
+    if (str(deploy_type) not in ("2", "function-web")
             or str(site.get("display_status")) not in ("3", "online")):
         log("原站类型或在线状态未确认，请在 Trae 中检查，未创建新部署。")
         return False
