@@ -2,7 +2,7 @@
   "name": "shiyi-server",
   "version": "2.0.0",
   "private": true,
-  "description": "拾忆部署版服务：静态托管 + 加固 AI 通道（Node.js 20，零依赖）",
+  "description": "拾忆——面向生成式人工智能时代的知识筛选与内化平台。提供静态资源托管、网页读取和可选的 AI 研读服务。",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
